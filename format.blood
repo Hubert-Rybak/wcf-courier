@@ -1,0 +1,129 @@
+namespace courier
+
+@derive(Copy)
+priv struct XmlLine {
+    start: u64
+    end: u64
+    depth: u64
+}
+
+priv struct XmlFrame {
+    name: str
+    line: u64
+    verbatim: bool
+}
+
+// SOAP has no DTD. Only predefined and valid numeric references are allowed.
+// The XML decoder leaves malformed or unknown references unchanged.
+priv fn check_refs(input: str, start: u64, end: u64) fails { std.Malformed } {
+    let i = start
+    while i < end {
+        let at = std.bytes.find_byte(input, i, end, '&')
+        if at >= end { break }
+        let stop = std.bytes.find_byte(input, at + 1, end, ';')
+        if stop >= end || std.bytes.find_byte(input, at + 1, stop, '&') < stop {
+            fail std.Malformed { at }
+        }
+        let ref_text = input[at..stop + 1]
+        if xml.decode(ref_text) == ref_text { fail std.Malformed { at } }
+        i = stop + 1
+    }
+}
+
+priv fn xml_whitespace(input: str, start: u64, end: u64) -> bool {
+    for i in start..end {
+        let b = input.byte(i)
+        if b != ' ' && b != '\r' && b != '\n' && b != '\t' { return false }
+    }
+    true
+}
+
+priv fn xml_step(mut scanner: xml.Scanner) -> xml.Step fails { std.Malformed } {
+    scanner.next() catch {
+        xml.Error.Malformed { at, .. } => fail std.Malformed { at }
+        xml.Error.Truncated { at } => fail std.Malformed { at }
+        xml.Error.TooLarge { at, .. } => fail std.Malformed { at }
+        xml.Error.TooManyAttributes { at, .. } => fail std.Malformed { at }
+        xml.Error.WrongState { at } => fail std.Malformed { at }
+    }
+}
+
+/// Indent element-only content, keeping original XML spelling, including
+/// namespace prefixes, entities, quotes and attributes. A late text node may
+/// turn a parent into mixed content. Keep spans until the matching end tag
+/// so the entire subtree can still be emitted verbatim.
+pub fn pretty_xml(input: str, indent: u64) -> str fails { std.Malformed } {
+    if input.len() > 8_388_608 || indent > 8 { fail std.Malformed { at: 0 } }
+    let scanner = xml.Scanner.with_options(xml.Options { max_attributes: 1024 })
+    scanner.push(input)
+    scanner.finish()
+    let stack: Vec<XmlFrame> = []
+    let lines: Vec<XmlLine> = []
+    let root = false
+    let bom: u64 = if input.starts_with("\u{FEFF}") { 3 } else { 0 }
+    loop {
+        let .Token { token: t } = xml_step(mut scanner)? else { break }
+        let at = t.start
+        let depth = stack.len()
+        if depth > 256 || lines.len() > 262_144 { fail std.Malformed { at } }
+        match t.kind {
+            .Text | .Cdata => {
+                if t.kind is .Text {
+                    check_refs(input, at, t.end)?
+                    if xml_whitespace(input, std.num.max(at, bom), t.end) { continue }
+                }
+                if depth == 0 { fail std.Malformed { at } }
+                stack[depth - 1].verbatim = true
+            }
+            .StartTag | .EmptyTag => {
+                if depth == 0 {
+                    if root { fail std.Malformed { at } }
+                    root = true
+                }
+                let verbatim = false
+                let attrs = t.attrs(input)
+                while attrs.next(input) is .Some(attr) {
+                    check_refs(input, attr.value_start, attr.value_end)?
+                    if input[attr.name_start..attr.name_end] == "xml:space" {
+                        verbatim = attr.value(input) == "preserve"
+                    }
+                }
+                if t.kind is .StartTag {
+                    stack.push(XmlFrame {
+                        name: input[t.name_start..t.name_end].clone()
+                        line: lines.len()
+                        verbatim
+                    })
+                }
+                lines.push(XmlLine { start: at, end: t.end, depth })
+            }
+            .EndTag => {
+                let frame = stack.pop() ?? fail std.Malformed { at }
+                if frame.name != input[t.name_start..t.name_end] { fail std.Malformed { at } }
+                if frame.verbatim || lines.len() == frame.line + 1 {
+                    lines.truncate(frame.line + 1)
+                    lines[frame.line].end = t.end
+                } else {
+                    lines.push(XmlLine { start: at, end: t.end, depth: stack.len() })
+                }
+            }
+            .Comment | .Pi => {
+                if t.kind is .Pi && t.named(input, "xml") && at != bom {
+                    fail std.Malformed { at }
+                }
+                lines.push(XmlLine { start: at, end: t.end, depth })
+            }
+            .Declaration => fail std.Malformed { at }
+        }
+    }
+    if !root || !stack.is_empty() { fail std.Malformed { at: input.len() } }
+    let spaces = std.text.repeat(" ", 256 * indent)
+    let out = input[0..bom].clone()
+    for line in lines {
+        if out.len() > bom { out.push("\n") }
+        out.push(spaces[0..line.depth * indent])
+        out.push(input[line.start..line.end])
+        if out.len() > 16_777_216 { fail std.Malformed { at: line.start } }
+    }
+    out
+}

@@ -1,0 +1,25 @@
+namespace courier
+
+test "pretty XML keeps names and attributes and formats nested tags" {
+    let source = "<?xml version='1.0'?><s:Envelope xmlns:s='urn:s'><s:Body><id a='>'>José &amp; &#65;</id><!-- note --><nil /></s:Body></s:Envelope>"
+    let expected = "<?xml version='1.0'?>\n<s:Envelope xmlns:s='urn:s'>\n  <s:Body>\n    <id a='>'>José &amp; &#65;</id>\n    <!-- note -->\n    <nil />\n  </s:Body>\n</s:Envelope>"
+    assert pretty_xml(source, 2)? == expected
+    assert pretty_xml(expected, 2)? == expected
+    assert pretty_xml("\u{FEFF}$source", 2)? == "\u{FEFF}$expected"
+}
+
+test "pretty XML preserves mixed text CDATA leaf spaces and xml:space" {
+    for s in ["<m><strong>bold</strong> end</m>", "<m>a <i/> b</m>", "<m><![CDATA[<a/>]]><other/></m>", "<m xml:space='preserve'> <q><a/></q> </m>", "<m> </m>", "<m></m>"] {
+        assert pretty_xml("<doc>$s</doc>", 4)? == "<doc>\n    $s\n</doc>"
+    }
+}
+
+test "pretty XML rejects unsafe declarations bad roots tags and references" {
+    for s in ["", " ", "<a>", "<a></b>", "</a>", "<a/>text", "<a/><b/>", "<a><b></a>", "<!DOCTYPE a><a/>", "<a>&x;</a>", "<a>&x&amp;</a>", "<a>&#0;</a>", "<a a='&'/>", "<a>&</a>", "<a/><"] {
+        assert (try pretty_xml(s, 2)).is_err()
+    }
+    let deep = std.text.repeat("<a>", 257)
+    let close = std.text.repeat("</a>", 257)
+    assert (try pretty_xml("$deep$close", 2)).is_err()
+    assert (try pretty_xml("<a/>", std.u64.MAX)).is_err()
+}

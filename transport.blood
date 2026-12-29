@@ -1,0 +1,148 @@
+namespace courier
+
+@derive(std.Json)
+pub struct Header {
+    name: str
+    value: str
+}
+
+@derive(std.Json)
+pub struct Invocation {
+    endpoint: str
+    action: str
+    version: str
+    headers: Vec<Header>
+    body: str
+    timeout: u64
+}
+
+@derive(std.Json)
+pub struct Reply {
+    status: u64 = 0
+    reason: str = ""
+    headers: Vec<Header> = []
+    body: str = ""
+    error: str = ""
+}
+
+pub fn media_type(version: str) -> str {
+    if version == "1.2" { "application/soap+xml; charset=utf-8" }
+    else { "text/xml; charset=utf-8" }
+}
+
+pub fn soap_headers(call: Invocation) -> Vec<Header> {
+    let mime = media_type(call.version)
+    let headers: Vec<Header> = []
+    if call.version == "1.2" && !call.action.is_empty() {
+        mime.push("; action=\"${call.action}\"")
+    }
+    headers.push(Header { name: "Content-Type", value: move mime })
+    if call.version == "1.1" {
+        headers.push(Header { name: "SOAPAction", value: "\"${call.action}\"" })
+    }
+    for h in call.headers { headers.push(h.clone()) }
+    headers
+}
+
+// Use a fixed command line and pass the URL, credentials and payload through
+// stdin. Quoting is for curl's config parser. No shell is involved.
+priv fn quoted(value: str) -> str {
+    let escaped = value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r")
+    "\"$escaped\""
+}
+
+priv fn config(url: str, headers: Vec<Header>, data: Option<str>) -> str fails { std.Malformed } {
+    let result = "url = ${quoted(url)}\n"
+    for h in headers {
+        if h.name.starts_with("@") || !http.is_valid_request_header(h.name, h.value) {
+            fail std.Malformed { at: 0 }
+        }
+        let line = "${h.name}: ${h.value}"
+        result.push("header = ${quoted(line)}\n")
+    }
+    if data is .Some(body) {
+        if body.contains("\x00") { fail std.Malformed { at: 0 } }
+        result.push("data-raw = ${quoted(body)}\n")
+    }
+    result
+}
+
+priv fn run_curl(settings: str, seconds: u64) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("curl")
+    cmd.args = [
+        "-q", "--proto", "=http,https", "--globoff", "--silent", "--show-error",
+        "--include", "--suppress-connect-headers", "--max-filesize", "8388608",
+        "--max-time", "$seconds", "--config", "-"
+    ]
+    cmd.timeout_ns = (seconds + 2) * 1_000_000_000
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+    let wrote = try child.write_all(settings)
+    if wrote is .Err(err) {
+        child.abort()
+        fail err
+    }
+    child.close()?
+}
+
+priv fn parse_wire(raw: str) -> Reply {
+    let pos: u64 = 0
+    let bad = Reply { error: "Could not read the HTTP response headers." }
+    loop {
+        let end = raw.find_from("\r\n\r\n", pos) ?? return bad
+        let lines = raw[pos..end].clone().split("\r\n")
+        if lines.is_empty() || !lines[0].starts_with("HTTP/") { return bad }
+        let parts = lines[0].split(" ")
+        if parts.len() < 2 { return bad }
+        let status = std.num.parse_u64(parts[1]) ?? return bad
+        pos = end + 4
+        // Skip interim responses such as 100 Continue.
+        if status >= 100 && status < 200 && status != 101 { continue }
+        let reason = if parts.len() > 2 { std.text.join(parts.slice(2, parts.len()), " ") } else { "" }
+        let headers: Vec<Header> = []
+        for i in 1..lines.len() {
+            let line = lines[i]
+            let split = line.find(":") ?? continue
+            headers.push(Header { name: line[0..split].clone(), value: line[split + 1..line.len()].clone().trim() })
+        }
+        return Reply { status, reason, headers: move headers, body: raw[pos..raw.len()].clone() }
+    }
+}
+
+pub fn exchange(url: str, headers: Vec<Header>, data: Option<str>, seconds: u64) -> Reply needs { std.sys.Process } {
+    let _ = http.parse_url(url) ?? return Reply { error: "Enter a valid HTTP or HTTPS endpoint URL." }
+    let settings = config(url, headers, data) ?? return Reply { error: "Invalid header or body. Host, Content-Length and Transfer-Encoding are managed automatically." }
+    let output = run_curl(settings, std.num.clamp(seconds, 1, 120)) ?? return Reply { error: "Could not run curl. Check that curl is installed and on PATH." }
+    if output.status is .Code { code } && code == 0 { return parse_wire(output.stdout) }
+    if output.timed_out { return Reply { error: "Request timed out." } }
+    Reply { error: if output.stderr.is_empty() { "The connection failed." } else { output.stderr.trim() } }
+}
+
+test "SOAP versions encode the action differently" {
+    let c = Invocation { endpoint: "", version: "1.1", body: "", action: "urn:test", timeout: 10, headers: [] }
+    let h = soap_headers(c)
+    assert h[1].name == "SOAPAction"
+    assert h[1].value == "\"urn:test\""
+    c.version = "1.2"
+    let modern = soap_headers(c)
+    assert modern.len() == 1
+    assert modern[0].value == "application/soap+xml; charset=utf-8; action=\"urn:test\""
+}
+
+test "HTTP error responses retain headers and body" {
+    let r = parse_wire("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 500 Internal Server Error\r\nX-Test: a:b\r\n\r\n<fault/>")
+    assert r.status == 500 && r.reason == "Internal Server Error"
+    assert r.headers[0].value == "a:b"
+    assert r.body == "<fault/>"
+}
+
+test "wire settings cannot introduce curl options or override framing" {
+    let url = "https://example.test/"
+    let payload = "@data\nurl = \"https://example.test/other\"\r\n\\"
+    let conf = config(url, [], .Some(payload))?
+    assert conf.lines().len() == 2
+    for name in ["Host", "Content-Length", "transfer-encoding", "@file"] {
+        assert (try config(url, [Header { name: name.clone(), value: "invalid" }], .None)).is_err()
+    }
+    let bogus = Header { name: "Test", value: "h\r\nOther: 1" }
+    assert (try config(url, [bogus], .None)).is_err()
+}

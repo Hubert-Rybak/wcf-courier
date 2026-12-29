@@ -1,0 +1,108 @@
+namespace courier
+
+test "single WSDL includes SOAP action and strongly typed arguments" {
+    let result = discover([r#"<definitions name="Calculator" targetNamespace="urn:calc" xmlns:tns="urn:calc" xmlns:s="http://schemas.xmlsoap.org/wsdl/soap/" xmlns:xs="http://www.w3.org/2001/XMLSchema">
+      <types><xs:schema targetNamespace="urn:calc" elementFormDefault="qualified">
+        <xs:element name="Sum"><xs:complexType><xs:sequence>
+          <xs:element name="a" type="xs:int"/>
+          <xs:element name="b" type="xs:int"/>
+        </xs:sequence></xs:complexType></xs:element>
+      </xs:schema></types>
+      <message name="Args"><part element="tns:Sum"/></message>
+      <portType name="ICalc"><operation name="Add"><input message="tns:Args"/></operation></portType>
+      <binding name="Basic" type="tns:ICalc">
+        <s:binding/><operation name="Add"><s:operation soapAction="urn:calc/add"/></operation>
+      </binding>
+      <service name="CalculatorService"><port binding="tns:Basic"><s:address location="http://example.test/Calc.svc"/></port></service>
+    </definitions>"#])
+    assert result.error == ""
+    assert result.name == "CalculatorService"
+    assert result.endpoint == "http://example.test/Calc.svc"
+    assert result.operations.len() == 1
+    let op = result.operations[0]
+    assert op.name == "Add"
+    assert op.action == "urn:calc/add"
+    assert op.version == "1.1"
+    assert op.body.contains("<Sum xmlns=\"urn:calc\">\n      <a>0</a>\n      <b>0</b>\n    </Sum>")
+}
+
+test "WCF metadata resolves imported messages, namespaces and data contracts" {
+    let service = r#"<wsdl:definitions xmlns:wsdl="http://schemas.xmlsoap.org/wsdl/" xmlns:tns="urn:svc" xmlns:c="urn:contract" xmlns:v="http://schemas.xmlsoap.org/wsdl/soap12/" targetNamespace="urn:svc">
+      <wsdl:import namespace="urn:contract" location="?wsdl=wsdl0&amp;v=2"/>
+      <wsdl:binding name="WSHttp" type="c:IOrders"><v:binding/><wsdl:operation name="Place"><v:operation/></wsdl:operation></wsdl:binding>
+      <wsdl:service name="Orders">
+        <wsdl:port binding="tns:Tcp"><v:address location="net.tcp://host/orders"/></wsdl:port>
+        <wsdl:port binding="tns:WSHttp"><v:address location="https://host/Orders.svc"/></wsdl:port>
+      </wsdl:service>
+    </wsdl:definitions>"#
+    let contract = r#"<definitions targetNamespace="urn:contract" xmlns:wsaw="http://www.w3.org/2006/05/addressing/wsdl" xmlns:tns="urn:contract">
+      <types><schema><import namespace="urn:contract" schemaLocation="?xsd=xsd0"/></schema></types>
+      <message name="Args"><part name="parameters" element="tns:Place"/></message>
+      <portType name="IOrders"><operation name="Place"><input message="tns:Args" wsaw:Action="urn:Place"/></operation></portType>
+    </definitions>"#
+    let schema = r#"<schema targetNamespace="urn:contract" elementFormDefault="qualified" xmlns:d="urn:data">
+      <import namespace="urn:data" schemaLocation="?xsd=xsd1"/>
+      <element name="Place"><complexType><sequence><element name="order" type="d:Order"/></sequence></complexType></element>
+    </schema>"#
+    let data = r#"<schema targetNamespace="urn:data" elementFormDefault="qualified" xmlns:t="urn:data" xmlns:xs="http://www.w3.org/2001/XMLSchema">
+      <complexType name="Order"><sequence>
+        <element name="priority" type="xs:boolean"/>
+        <element name="state" type="t:State"/>
+        <element name="code" type="xs:string" form="unqualified" default="A&amp;B"/>
+      </sequence></complexType>
+      <simpleType name="State"><restriction base="xs:string"><enumeration value="Open"/><enumeration value="Closed"/></restriction></simpleType>
+    </schema>"#
+    assert discover([service.clone()]).imports[0] == "?wsdl=wsdl0&v=2"
+    assert discover([contract.clone()]).imports[0] == "?xsd=xsd0"
+    assert discover([schema.clone()]).imports[0] == "?xsd=xsd1"
+    let result = discover([service, contract, schema, data])
+    assert result.error == ""
+    assert result.endpoint == "https://host/Orders.svc"
+    let op = result.operations[0]
+    assert op.version == "1.2"
+    assert op.action == "urn:Place"
+    assert op.body.contains("http://www.w3.org/2003/05/soap-envelope")
+    assert op.body.contains("<Place xmlns=\"urn:contract\">")
+    assert op.body.contains("<priority xmlns=\"urn:data\">false</priority>")
+    assert op.body.contains("<state xmlns=\"urn:data\">Open</state>")
+    assert op.body.contains("<code xmlns=\"\">A&amp;B</code>")
+}
+
+test "metadata errors are recoverable" {
+    assert !discover([]).error.is_empty()
+    assert !discover(["<!DOCTYPE definitions><definitions/>"]).error.is_empty()
+    assert !discover(["<definitions><service></definitions>"]).error.is_empty()
+    assert !discover(["<html><title>Error</title></html>"]).error.is_empty()
+    assert !discover(["<definitions/><definitions/>"]).error.is_empty()
+    assert !discover(["<definitions/>"]).error.is_empty()
+    assert !discover(["<definitions><portType><operation name=\"a &lt;b/&gt;\"/></portType></definitions>"]).error.is_empty()
+}
+
+test "recursive contracts have bounded previews" {
+    let result = discover([r#"<definitions targetNamespace="urn:tree" xmlns:t="urn:tree">
+        <types><schema targetNamespace="urn:tree">
+            <element name="Submit" type="t:Tree"/>
+            <complexType name="Tree"><sequence>
+                <element name="left" type="t:Tree"/><element name="right" type="t:Tree"/>
+            </sequence></complexType>
+        </schema></types>
+        <portType><operation name="Submit"><input/></operation></portType>
+    </definitions>"#])
+    assert result.error == ""
+    assert result.operations[0].body.contains("<left")
+    assert result.operations[0].body.len() < 500
+}
+
+test "built-in XML types require no network schema" {
+    let schema = r#"<schema><import namespace="http://www.w3.org/2001/XMLSchema" schemaLocation="?xsd="/><include schemaLocation="?xsd=xsd0"/></schema>"#
+    let found = discover([schema])
+    assert found.imports.len() == 1
+    assert found.imports[0] == "?xsd=xsd0"
+}
+
+test "SOAP 1.2 operation takes precedence over generic address" {
+    let source = r#"<definitions xmlns:s="http://schemas.xmlsoap.org/wsdl/soap12/"><binding name="Custom"><operation name="Echo"><s:operation soapAction="urn:echo"/></operation></binding><service><port binding="Custom"><address location="http://example.test/"/></port></service></definitions>"#
+    let found = discover([source])
+    assert found.operations[0].version == "1.2"
+    assert found.operations[0].body.contains("2003/05/soap-envelope")
+}

@@ -1,0 +1,281 @@
+namespace courier
+
+// These stateless examples exercise the editor and SOAP fault path offline.
+// The create and update operations return a preview, with no persistent changes.
+pub struct DemoReply { pub status: u64, pub body: str }
+
+@derive(std.Json)
+priv struct SampleService { name: str, operations: Vec<SampleRequest> }
+
+@derive(std.Json)
+priv struct SampleRequest { name: str, action: str, version: str, body: str }
+
+priv fn demo_envelope(version: str, inner: str, header: bool) -> str {
+    let ns = if version == "1.2" {
+        "http://www.w3.org/2003/05/soap-envelope"
+    } else {
+        "http://schemas.xmlsoap.org/soap/envelope/"
+    }
+    let head = if header { "  <s:Header/>\n" } else { "" }
+    let content = inner.replace("\n", "\n    ")
+    "<s:Envelope xmlns:s=\"$ns\">\n${head}  <s:Body>\n    $content\n  </s:Body>\n</s:Envelope>"
+}
+
+priv fn sample(service: str, name: str, fields: str) -> SampleRequest {
+    let start = "<$name xmlns=\"http://tempuri.org/\""
+    let operation = if fields.is_empty() {
+        "$start/>"
+    } else {
+        let args = fields.replace("\n", "\n  ")
+        "$start>\n  $args\n</$name>"
+    }
+    SampleRequest {
+        name: name.clone()
+        action: "http://tempuri.org/I$service/$name"
+        version: "1.1"
+        body: demo_envelope("1.1", operation, true)
+    }
+}
+
+priv fn demo_services() -> Vec<SampleService> {
+    let c = "CustomerService"
+    let o = "OrderService"
+    let i = "InventoryService"
+    let customer = "<customerId>1042</customerId>"
+    let product = "<productId>3007</productId>"
+    [
+        SampleService { name: c, operations: [
+            sample(c, "GetCustomer", customer)
+            sample(c, "ListCustomers", "")
+            sample(c, "CreateCustomer", "<name>Avery Park</name>\n<email>avery.park@example.com</email>")
+            sample(c, "UpdateCustomer", "$customer\n<name>Alex Morgan</name>\n<email>alex@example.com</email>")
+        ] }
+        SampleService { name: o, operations: [
+            sample(o, "GetOrder", "<orderId>7012</orderId>")
+            sample(o, "ListOrders", customer)
+            sample(o, "CreateOrder", "$customer\n$product\n<quantity>2</quantity>")
+        ] }
+        SampleService { name: i, operations: [
+            sample(i, "GetProduct", product)
+            sample(i, "CheckStock", "$product\n<quantity>5</quantity>")
+        ] }
+    ]
+}
+
+pub fn samples() -> str {
+    std.json.encode(demo_services())
+}
+
+priv struct DemoCall { operation: str, params: Map<str, str> }
+priv struct DemoError { message: str }
+
+// Only direct children of the operation are parameters. Skip SOAP headers.
+priv fn parse_demo(body: str) -> DemoCall fails { xml.Error, DemoError } {
+    let invalid = DemoError { message: "Expected a SOAP Envelope with one operation inside Body." }
+    if body.len() > 131_072 { fail DemoError { message: "Demo requests are limited to 128 KiB." } }
+    let stream = xml.Scanner.new()
+    stream.push(body)
+    stream.finish()
+    let stack: Vec<str> = []
+    let call = DemoCall { operation: "", params: Map.new() }
+    let saw_envelope = false
+    let saw_body = false
+    let in_body = false
+    let field = ""
+    let value = ""
+    loop {
+        let .Token { token } = stream.next()? else { break }
+        let buf = stream.buffer()
+        let depth = stack.len()
+        match token.kind {
+            .StartTag | .EmptyTag => {
+                let name = xml.decode(token.local(buf))
+                if depth >= 32 { fail invalid }
+                if depth == 0 {
+                    if name != "Envelope" || saw_envelope { fail invalid }
+                    saw_envelope = true
+                }
+                if depth == 1 {
+                    if saw_body || (name != "Body" && name != "Header") { fail invalid }
+                    in_body = name == "Body"
+                    saw_body = in_body
+                }
+                if in_body && depth == 2 {
+                    if !call.operation.is_empty() { fail invalid }
+                    call.operation = name.clone()
+                }
+                if in_body && depth == 3 {
+                    if call.params.len() >= 16 || call.params.contains(name) { fail invalid }
+                    field = name
+                    value = ""
+                    if token.kind is .EmptyTag { call.params.insert(field.clone(), "") }
+                }
+                if in_body && depth > 3 { fail invalid }
+                if token.kind is .StartTag {
+                    stack.push(xml.decode(token.qualified(buf)))
+                }
+            }
+            .EndTag => {
+                let start = stack.pop() ?? fail invalid
+                if start != xml.decode(token.qualified(buf)) { fail invalid }
+                if in_body && depth == 4 { call.params.insert(field.clone(), value.trim()) }
+                if depth == 2 { in_body = false }
+            }
+            .Text | .Cdata => {
+                let text = if token.kind is .Text {
+                    xml.decode(token.content(buf))
+                } else {
+                    std.text.from_utf8_slice(token.content(buf)) ?? fail invalid
+                }
+                if in_body && depth == 4 {
+                    value.push(text)
+                } else if (in_body || depth < 2) && !text.trim().is_empty() {
+                    fail invalid
+                }
+            }
+            .Declaration => fail invalid
+            .Pi | .Comment => ()
+        }
+    }
+    if !stack.is_empty() || call.operation.is_empty() { fail invalid }
+    call
+}
+
+priv fn DemoCall.text(call: DemoCall, key: str) -> str fails { DemoError } {
+    let value = call.params.get(key) ?? ""
+    if value.is_empty() { fail DemoError { message: "Provide a value for $key." } }
+    let out = std.bytes.Bytes.new()
+    xml.escape_text(mut out, value)
+    out.to_str() ?? ""
+}
+
+priv fn DemoCall.number(call: DemoCall, key: str) -> u64 fails { DemoError } {
+    let value = std.num.parse_u64(call.text(key)?) ?? 0
+    if value == 0 { fail DemoError { message: "$key must be a positive integer." } }
+    value
+}
+
+priv fn demo_customer(id: u64, name: str, email: str) -> str {
+    "<Id>$id</Id>\n<Name>$name</Name>\n<Email>$email</Email>\n<Status>Active</Status>"
+}
+
+priv fn demo_order(id: u64, customer: u64, product: u64, quantity: u64, status: str) -> str {
+    "<OrderId>$id</OrderId>\n<CustomerId>$customer</CustomerId>\n<ProductId>$product</ProductId>\n<Quantity>$quantity</Quantity>\n<Status>$status</Status>"
+}
+
+priv fn demo_list(tag: str, a: str, b: str) -> str {
+    let first = a.replace("\n", "\n  ")
+    let second = b.replace("\n", "\n  ")
+    "<$tag>\n  $first\n</$tag>\n<$tag>\n  $second\n</$tag>"
+}
+
+priv fn demo_data(service: str, call: DemoCall) -> str fails { DemoError } {
+    match (service, call.operation) {
+        ("CustomerService", "GetCustomer") => {
+            let id = call.number("customerId")?
+            if id == 1043 {
+                demo_customer(id, "Jordan Lee", "jordan.lee@example.com")
+            } else {
+                demo_customer(id, "Alex Morgan", "alex.morgan@example.com")
+            }
+        }
+        ("CustomerService", "ListCustomers") => {
+            let first = demo_customer(1042, "Alex Morgan", "alex.morgan@example.com")
+            let second = demo_customer(1043, "Jordan Lee", "jordan.lee@example.com")
+            demo_list("Customer", first, second)
+        }
+        ("CustomerService", "CreateCustomer") | ("CustomerService", "UpdateCustomer") => {
+            let id = if call.operation == "CreateCustomer" { 1044 } else { call.number("customerId")? }
+            demo_customer(id, call.text("name")?, call.text("email")?)
+        }
+        ("OrderService", "GetOrder") => demo_order(call.number("orderId")?, 1042, 3007, 2, "Shipped")
+        ("OrderService", "ListOrders") => {
+            let id = call.number("customerId")?
+            let first = demo_order(7012, id, 3007, 2, "Shipped")
+            let second = demo_order(7013, id, 3012, 1, "Processing")
+            demo_list("Order", first, second)
+        }
+        ("OrderService", "CreateOrder") => {
+            demo_order(7014, call.number("customerId")?, call.number("productId")?, call.number("quantity")?, "Pending")
+        }
+        ("InventoryService", "GetProduct") => {
+            let id = call.number("productId")?
+            "<Id>$id</Id>\n<Name>Studio headphones</Name>\n<Price>129.00</Price>\n<Currency>USD</Currency>"
+        }
+        ("InventoryService", "CheckStock") => {
+            let id = call.number("productId")?
+            let available = call.number("quantity")? <= 24
+            "<ProductId>$id</ProductId>\n<UnitsInStock>24</UnitsInStock>\n<Available>$available</Available>"
+        }
+        _ => fail DemoError { message: "Unknown operation for this demo service." }
+    }
+}
+
+priv fn demo_fault(version: str, message: str) -> DemoReply {
+    let content = if version == "1.2" {
+        "<s:Code><s:Value>s:Sender</s:Value></s:Code>\n  <s:Reason><s:Text xml:lang=\"en\">$message</s:Text></s:Reason>"
+    } else {
+        "<faultcode>s:Client</faultcode>\n  <faultstring>$message</faultstring>"
+    }
+    DemoReply { status: 500, body: demo_envelope(version, "<s:Fault>\n  $content\n</s:Fault>", false) }
+}
+
+pub fn demo(service: str, body: str, version: str) -> DemoReply {
+    let call = parse_demo(body) catch {
+        DemoError { message } => return demo_fault(version, message)
+        xml.Error.Malformed { at, .. } | xml.Error.Truncated { at } => {
+            return demo_fault(version, "Malformed XML at byte $at.")
+        }
+        xml.Error.TooLarge { .. } | xml.Error.TooManyAttributes { .. } | xml.Error.WrongState { .. } => {
+            return demo_fault(version, "XML exceeds scanner limits.")
+        }
+    }
+    let data = demo_data(service, call) catch {
+        DemoError { message } => return demo_fault(version, message)
+    }
+    let result = "${call.operation}Result"
+    let response = "${call.operation}Response"
+    let fields = data.replace("\n", "\n    ")
+    let inner = "<$response xmlns=\"http://tempuri.org/\">\n  <$result>\n    $fields\n  </$result>\n</$response>"
+    DemoReply { status: 200, body: demo_envelope(version, inner, false) }
+}
+
+// Derive the document/literal contract from the starter requests themselves.
+pub fn demo_wsdl(service: str, endpoint: str) -> str {
+    let services = demo_services()
+    let .Some(s) = services.find({ entry => entry.name == service }) else { return "" }
+    let schema = ""
+    let messages = ""
+    let port = ""
+    let binding = ""
+    for op in s.operations {
+        let call = parse_demo(op.body) ?? return ""
+        let name = op.name.clone()
+        schema.push("<xsd:element name=\"$name\"><xsd:complexType><xsd:sequence>")
+        for param in call.params.keys_view() {
+            let kind = if param == "name" || param == "email" { "string" } else { "int" }
+            let value = call.params.get(param) ?? ""
+            schema.push("<xsd:element name=\"$param\" type=\"xsd:$kind\" default=\"$value\"/>")
+        }
+        schema.push("</xsd:sequence></xsd:complexType></xsd:element>\n")
+        schema.push("<xsd:element name=\"${name}Response\" type=\"xsd:anyType\"/>\n")
+        messages.push("<message name=\"${name}In\"><part name=\"parameters\" element=\"tns:$name\"/></message>\n")
+        messages.push("<message name=\"${name}Out\"><part name=\"parameters\" element=\"tns:${name}Response\"/></message>\n")
+        port.push("<operation name=\"$name\"><input message=\"tns:${name}In\"/><output message=\"tns:${name}Out\"/></operation>\n")
+        binding.push("<operation name=\"$name\"><soap:operation soapAction=\"${op.action}\"/>")
+        binding.push("<input><soap:body use=\"literal\"/></input><output><soap:body use=\"literal\"/></output></operation>\n")
+    }
+    let attr = std.bytes.Bytes.new()
+    xml.escape_attr(mut attr, endpoint)
+    let address = attr.to_str() ?? return ""
+    let doc = "<definitions name=\"$service\" xmlns=\"http://schemas.xmlsoap.org/wsdl/\""
+    doc.push(" xmlns:tns=\"http://tempuri.org/\" targetNamespace=\"http://tempuri.org/\"")
+    doc.push(" xmlns:soap=\"http://schemas.xmlsoap.org/wsdl/soap/\" xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\">\n")
+    doc.push("<types><xsd:schema targetNamespace=\"http://tempuri.org/\" elementFormDefault=\"qualified\">\n")
+    doc.push("$schema</xsd:schema></types>\n$messages<portType name=\"I$service\">\n$port</portType>\n")
+    doc.push("<binding name=\"BasicHttpBinding\" type=\"tns:I$service\">\n")
+    doc.push("<soap:binding style=\"document\" transport=\"http://schemas.xmlsoap.org/soap/http\"/>\n$binding</binding>\n")
+    doc.push("<service name=\"$service\"><port name=\"BasicHttpBinding\" binding=\"tns:BasicHttpBinding\">")
+    doc.push("<soap:address location=\"$address\"/></port></service>\n</definitions>")
+    doc
+}

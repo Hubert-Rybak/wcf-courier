@@ -1,0 +1,70 @@
+namespace courier
+
+test "demo samples round trip across all services" {
+    let services = std.json.decode<Vec<SampleService>>(samples())?
+    assert services.len() == 3
+    for service in services {
+        for request in service.operations {
+            let response = demo(service.name, request.body, request.version)
+            assert response.status == 200
+            assert response.body.contains("<${request.name}Result>")
+            assert request.action == "http://tempuri.org/I${service.name}/${request.name}"
+        }
+    }
+}
+
+test "demo distinguishes body parameters from SOAP headers" {
+    let sample_body = std.json.decode<Vec<SampleService>>(samples())?[0].operations[0].body.clone()
+    let edited = sample_body.replace("1042", "1043")
+        .replace("<s:Header/>", "<s:Header><customerId>52</customerId></s:Header>")
+    let reply = demo("CustomerService", edited, "1.1")
+    assert reply.status == 200
+    assert reply.body.contains("<Id>1043</Id>")
+    assert reply.body.contains("<Name>Jordan Lee</Name>")
+}
+
+test "demo rejects malformed and misrouted requests with SOAP faults" {
+    let request = std.json.decode<Vec<SampleService>>(samples())?[0].operations[0].body.clone()
+    let malformed = request.replace("</s:Body>", "</s:Broken>")
+    let fault = demo("CustomerService", malformed, "1.1")
+    assert fault.status == 500
+    assert fault.body.contains("<faultstring>")
+    let invalid = demo("CustomerService", request.replace("1042", "0"), "1.2")
+    assert invalid.status == 500
+    assert invalid.body.contains("<s:Reason>")
+    assert invalid.body.contains("customerId must be a positive integer.")
+    assert demo("OrderService", request, "1.1").status == 500
+    assert demo("CustomerService", "<!DOCTYPE a>$request", "1.1").status == 500
+}
+
+test "demo escapes entities and CDATA in customer details" {
+    let request = std.json.decode<Vec<SampleService>>(samples())?[0].operations[2].body.clone()
+    let edited = request.replace("Avery Park", "A &amp; B<![CDATA[<img>]]>")
+    let response = demo("CustomerService", edited, "1.1")
+    assert response.status == 200
+    assert response.body.contains("<Name>A &amp; B&lt;img&gt;</Name>")
+}
+
+test "demo WSDL exposes all sample operations and escapes the address" {
+    for service in demo_services() {
+        let doc = demo_wsdl(service.name, "http://localhost/demo?x=1&y=2")
+        assert doc.contains("location=\"http://localhost/demo?x=1&amp;y=2\"")
+        for request in service.operations {
+            assert doc.contains("soapAction=\"${request.action}\"")
+        }
+    }
+    assert demo_wsdl("Unknown", "").is_empty()
+}
+
+test "importing demo WSDL creates working requests with defaults" {
+    for service in demo_services() {
+        let endpoint = "http://localhost:3000/demo/${service.name}.svc"
+        let found = discover([demo_wsdl(service.name, endpoint)])
+        assert found.error.is_empty()
+        assert found.endpoint == endpoint
+        assert found.operations.len() == service.operations.len()
+        for op in found.operations {
+            assert demo(service.name, op.body, op.version).status == 200
+        }
+    }
+}

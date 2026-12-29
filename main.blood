@@ -1,0 +1,198 @@
+namespace courier
+
+@derive(std.Json)
+priv struct Import {
+    url: str
+    documents: Vec<str>
+}
+
+@derive(std.Json)
+priv struct Format {
+    body: str
+    indent: u64
+}
+
+priv fn problem(message: str) -> http.Response {
+    http.Response.text(400, message.clone())
+}
+
+priv fn asset(path: str, mime: str) -> http.Response needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) ?? return http.Response.text(404, "Missing asset. Run npm ci and npm run build.")
+    http.Response.bytes(200, move bytes).with_content_type(mime)
+}
+
+priv fn service_name(path: str) -> str {
+    match path {
+        "/CustomerService.svc" => "CustomerService"
+        "/OrderService.svc" => "OrderService"
+        "/InventoryService.svc" => "InventoryService"
+        _ => ""
+    }
+}
+
+priv fn local_service(url: str, base: str) -> bool {
+    let numeric = base.replace("localhost", "127.0.0.1")
+    url.starts_with("$base/") || url.starts_with("$numeric/")
+}
+
+priv fn send(call: Invocation, base: str) -> Reply needs { std.sys.Process } {
+    if call.version != "1.1" && call.version != "1.2" { return Reply { error: "Select a SOAP version." } }
+    if call.action.contains("\"") || call.action.contains("\\") {
+        return Reply { error: "Enter the SOAP action without quotes or backslashes." }
+    }
+    let headers = soap_headers(call)
+    // The local HTTP reactor serves one call at a time. Dispatch its own
+    // example endpoints directly instead of blocking on a loopback socket.
+    if local_service(call.endpoint, base) {
+        let here = http.parse_url(call.endpoint) ?? return Reply { error: "Invalid demo URL." }
+        let path = here.target.split("?")[0].clone()
+        let service = service_name(path)
+        if !service.is_empty() {
+            let r = demo(service, call.body, call.version)
+            return Reply {
+                status: r.status
+                reason: if r.status == 200 { "OK" } else { "Internal Server Error" }
+                headers: [
+                    Header { name: "Content-Type", value: media_type(call.version) }
+                    Header { name: "Content-Length", value: "${r.body.len()}" }
+                ]
+                body: r.body.clone()
+            }
+        }
+        return Reply { error: "Unknown example service. Check the URL and port." }
+    }
+    exchange(call.endpoint, headers, .Some(call.body.clone()), call.timeout)
+}
+
+// Fetch linked WCF schemas only on the originally supplied origin.
+// A pasted/local document never triggers a network request.
+priv fn metadata(spec: Import, base: str) -> Discovery needs { std.sys.Process, std.sys.Clock } {
+    if spec.url.is_empty() { return discover(spec.documents) }
+    let source = http.parse_url(spec.url) ?? return Discovery { error: "Enter an HTTP or HTTPS WSDL URL." }
+    let start = std.sys.Clock.now()
+    let urls: Vec<str> = [spec.url.clone()]
+    let docs: Vec<str> = []
+    let size: u64 = 0
+    while docs.len() < urls.len() {
+        if std.sys.Clock.now() - start > 20_000_000_000 { return Discovery { error: "WSDL import timed out." } }
+        let url = urls[docs.len()].clone()
+        let here = http.parse_url(url) ?? return Discovery { error: "Invalid schema URL." }
+        let path = here.target.split("?")[0].clone()
+        let local = service_name(path)
+        let doc = if local_service(url, base) {
+            if local.is_empty() { return Discovery { error: "No example service at this URL." } }
+            demo_wsdl(local, "$base$path")
+        } else {
+            let result = exchange(url, [], .None, 10)
+            if !result.error.is_empty() { return Discovery { error: result.error.clone() } }
+            if result.status != 200 { return Discovery { error: "HTTP ${result.status} loading $url" } }
+            result.body.clone()
+        }
+        size += doc.len()
+        if size > 16_777_216 { return Discovery { error: "Metadata exceeds 16 MiB." } }
+        let links = discover([doc.clone()]).imports
+        for link in links {
+            let next = http.resolve_location(here, link) ?? continue
+            if next.host != source.host || next.port != source.port || next.scheme != source.scheme {
+                return Discovery { error: "Cross-origin schema link. Try ?singleWsdl or import the WSDL and schema files together." }
+            }
+            let target = http.url_text(next)
+            if !urls.contains(target) {
+                if urls.len() >= 32 { return Discovery { error: "Too many schema imports. Try ?singleWsdl." } }
+                urls.push(move target)
+            }
+        }
+        docs.push(move doc)
+    }
+    discover(docs)
+}
+
+priv fn route(req: http.Request, base: str) -> http.Response needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if http.unmatched_response(req) is .Some(answer) { return answer }
+    if req.route_id == 0 { return asset("web/index.html", "text/html; charset=utf-8") }
+    if req.route_id == 1 {
+        let file = req.param(0) ?? ""
+        if file == "app.js" { return asset("public/app.js", "text/javascript; charset=utf-8") }
+        if file == "app.css" { return asset("public/app.css", "text/css; charset=utf-8") }
+        if file.ends_with(".woff2") && !file.contains("/") && !file.contains("\\") && !file.contains("..") {
+            return asset("public/$file", "font/woff2")
+        }
+        if file == "logo.svg" { return asset("web/logo.svg", "image/svg+xml") }
+        if file == "samples" { return http.Response.ok(samples()).with_content_type("application/json") }
+        let service = service_name("/$file")
+        if !service.is_empty() {
+            return http.Response.ok(demo_wsdl(service, "$base/$file")).with_content_type("text/xml; charset=utf-8")
+        }
+        return http.Response.status(404)
+    }
+    if req.route_id == 5 {
+        let service = service_name("/${req.param(0) ?? ""}")
+        if service.is_empty() { return http.Response.status(404) }
+        let version = if (req.header("Content-Type") ?? "").contains("application/soap+xml") { "1.2" } else { "1.1" }
+        let body = std.text.from_utf8_slice(req.body_bytes()) ?? return problem("Expected UTF-8.")
+        let result = demo(service, body, version)
+        return http.Response.text(result.status.to_u16(), result.body.clone()).with_content_type(media_type(version))
+    }
+    // A cross-origin web page cannot add this header without a successful
+    // CORS preflight. We do not serve CORS responses.
+    if (req.header("X-Courier") ?? "") != "1" { return http.Response.status(403) }
+    match req.route_id {
+        2 => {
+            let call = req.json<Invocation>() ?? return problem("Invalid request.")
+            http.Response.json(200, send(call, base))
+        }
+        3 => {
+            let spec = req.json<Import>() ?? return problem("Invalid import.")
+            http.Response.json(200, metadata(spec, base))
+        }
+        4 => {
+            let spec = req.json<Format>() ?? return problem("Invalid format options.")
+            let body = pretty_xml(spec.body, std.num.clamp(spec.indent, 1, 8)) catch {
+                std.Malformed { at } => {
+                    let end = std.num.min(at, spec.body.len())
+                    let line: u64 = 1
+                    for i in 0..end {
+                        if spec.body.byte(i) == '\n' { line += 1 }
+                    }
+                    return problem("Cannot format XML near line $line. Check for invalid or unsupported markup.")
+                }
+            }
+            http.Response.ok(move body)
+        }
+        _ => http.Response.status(404)
+    }
+}
+
+priv layer Server(move port: str, move preview: str): http.App needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", 0)?
+        b.add(.Get, "/{file}", 1)?
+        b.add(.Post, "/api/send", 2)?
+        b.add(.Post, "/api/import", 3)?
+        b.add(.Post, "/api/format", 4)?
+        b.add(.Post, "/{file}", 5)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let host = req.header("Host") ?? ""
+        if host.is_empty() || (host != "localhost:$port" && host != "127.0.0.1:$port" && host != preview) {
+            return http.Response.status(403)
+        }
+        route(req, "http://localhost:$port")
+            .with_header("Cache-Control", "no-store")
+            .with_header("X-Content-Type-Options", "nosniff")
+            .with_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'")
+    }
+}
+
+pub fn main() fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host } {
+        let port = std.num.parse_u16(std.sys.Env.var("COURIER_PORT") ?? "3000") ?? 3000
+        let preview = std.sys.Env.var("CODEX_PREVIEW_HOST") ?? ""
+        let addr = if preview.is_empty() { http.LOOPBACK } else { http.ANY_ADDR }
+        std.sys.Stdio.eprintln("Courier · http://localhost:$port")
+        provide { Server("$port", preview) } {
+            http.serve_with(port, http.ServeOptions { addr, config: http.Config { max_body: 16_777_216 } }, { _ => .Continue })?
+        }
+    }
+}

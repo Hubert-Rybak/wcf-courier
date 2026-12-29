@@ -1,0 +1,389 @@
+namespace courier
+
+@derive(std.Json)
+pub struct Operation {
+    name: str
+    action: str
+    version: str
+    body: str
+}
+
+@derive(std.Json)
+pub struct Discovery {
+    name: str = ""
+    endpoint: str = ""
+    operations: Vec<Operation> = []
+    imports: Vec<str> = []
+    error: str = ""
+}
+
+// Keep the XML ancestor chain for namespace resolution. Index zero is a
+// sentinel for missing lookups, shared by every imported metadata document.
+priv struct WsNode {
+    tag: str = ""
+    qualified: str = ""
+    attrs: Map<str, str> = Map.new()
+    parent: u64 = 0
+    children: Vec<u64> = []
+}
+
+priv struct Metadata {
+    nodes: Vec<WsNode> = [WsNode {}]
+    globals: Map<str, u64> = Map.new()
+    key_bytes: u64 = 0
+}
+
+priv fn WsNode.attr(n: WsNode, key: str) -> str {
+    n.attrs.get(key) ?? ""
+}
+
+priv fn Metadata.child(m: Metadata, parent: u64, tag: str) -> u64 {
+    for i in m.nodes[parent].children {
+        if m.nodes[i].tag == tag { return i }
+    }
+    0
+}
+
+priv fn ws_local(name: str) -> str {
+    let colon = name.find(":") ?? name.len()
+    if colon < name.len() { return name[colon + 1..name.len()].clone() }
+    name.clone()
+}
+
+priv fn Metadata.ns(m: Metadata, index: u64, qname: str) -> str {
+    let prefix = qname.find(":") ?? qname.len()
+    let attr = if prefix == qname.len() { "xmlns" } else { "xmlns:${qname[0..prefix]}" }
+    let i = index
+    while i != 0 {
+        if m.nodes[i].attrs.contains(attr) { return m.nodes[i].attr(attr) }
+        i = m.nodes[i].parent
+    }
+    ""
+}
+
+priv fn Metadata.resolve(m: Metadata, tag: str, index: u64, ref: str) -> u64 {
+    if ref.is_empty() { return 0 }
+    let name = ws_local(ref)
+    let ns = m.ns(index, ref)
+    if !ns.is_empty() && ref.contains(":") { return m.globals.get("$tag $ns $name") ?? 0 }
+    m.globals.get("$tag $ns $name") ?? m.globals.get("$tag * $name") ?? 0
+}
+
+priv fn Metadata.parse(mut m: Metadata, source: str) -> str {
+    let scanner = xml.Scanner.new()
+    scanner.push(source)
+    scanner.finish()
+    let parent: u64 = 0
+    let depth: u64 = 0
+    let root = m.nodes.len()
+    loop {
+        let step = scanner.next() ?? return "Malformed XML near byte ${scanner.offset()}."
+        let .Token(token) = step else { break }
+        let buf = scanner.buffer()
+        if token.kind is .Declaration { return "DTD declarations are unsupported." }
+        if token.kind is .EndTag {
+            if parent == 0 || xml.decode(token.qualified(buf)) != m.nodes[parent].qualified {
+                return "Mismatched closing tag in service metadata."
+            }
+            parent = m.nodes[parent].parent
+            depth -= 1
+        }
+        if !(token.kind is .StartTag | .EmptyTag) { continue }
+        if depth > 96 || m.nodes.len() > 80000 { return "Service metadata is too complex." }
+        let tag = xml.decode(token.local(buf))
+        if parent == 0 && (m.nodes.len() != root || (tag != "definitions" && tag != "schema")) {
+            return "Expected WSDL definitions or an XML schema."
+        }
+        let node = WsNode { tag, qualified: xml.decode(token.qualified(buf)), parent }
+        let attrs = token.attrs(buf)
+        loop {
+            let .Some(a) = attrs.next(buf) else { break }
+            let key = xml.decode(a.qualified(buf))
+            let value = a.value(buf)
+            if value.len() > 8192 { return "A metadata attribute exceeds 8 KiB." }
+            if key.ends_with(":Action") {
+                node.attrs.insert("Action", move value)
+            } else {
+                node.attrs.insert(move key, move value)
+            }
+        }
+        let index = m.nodes.len()
+        if m.nodes[parent].tag == "schema" || m.nodes[parent].tag == "definitions" {
+            let name = node.attr("name")
+            if !name.is_empty() {
+                let ns = m.nodes[parent].attr("targetNamespace")
+                m.key_bytes += ns.len() + node.tag.len() + name.len()
+                if m.key_bytes > 16777216 { return "Metadata index exceeds 16 MiB." }
+                m.globals.insert("${node.tag} $ns $name", index)
+                m.globals.insert("${node.tag} * $name", index)
+            }
+        }
+        m.nodes[parent].children.push(index)
+        m.nodes.push(move node)
+        if token.kind is .StartTag {
+            parent = index
+            depth += 1
+        }
+    }
+    if parent != 0 || m.nodes.len() == root { return "Incomplete service metadata." }
+    ""
+}
+
+// Attribute values can contain arbitrary XML text. Check that the supplied
+// element name really is an unqualified XML name before emitting it as markup.
+priv fn ws_name(name: str) -> bool {
+    if name.is_empty() || name.contains(":") { return false }
+    let scanner = xml.Scanner.new()
+    scanner.push("<$name/>")
+    scanner.finish()
+    let .Token(token) = scanner.next() ?? return false else { return false }
+    token.kind is .EmptyTag && token.named(scanner.buffer(), name)
+}
+
+priv fn ws_escape(value: str) -> str {
+    let buf = std.bytes.Bytes.new()
+    xml.escape_attr(mut buf, value)
+    buf.to_str() ?? ""
+}
+
+priv fn ws_sample(kind: str) -> str {
+    match kind {
+        "boolean" => "false",
+        "date" => "2026-01-01",
+        "time" => "00:00:00",
+        "dateTime" => "2026-01-01T00:00:00Z",
+        "duration" => "PT0S",
+        "guid" => "00000000-0000-0000-0000-000000000000",
+        "int" | "unsignedInt" | "long" | "unsignedLong" | "short" | "unsignedShort" |
+        "byte" | "unsignedByte" | "double" | "float" | "decimal" | "integer" |
+        "nonNegativeInteger" | "nonPositiveInteger" => "0",
+        "positiveInteger" => "1",
+        "negativeInteger" => "-1",
+        "string" | "normalizedString" | "token" => "string",
+        _ => "",
+    }
+}
+
+priv fn Metadata.schema(m: Metadata, index: u64) -> u64 {
+    let i = index
+    while i != 0 && m.nodes[i].tag != "schema" {
+        i = m.nodes[i].parent
+    }
+    i
+}
+
+priv fn Metadata.sample(m: Metadata, index: u64, kind: str) -> str {
+    let node = m.nodes[index]
+    for key in ["fixed", "default"] {
+        if node.attrs.contains(key) { return ws_escape(node.attr(key)) }
+    }
+    let simple = m.resolve("simpleType", index, kind)
+    let id = if simple != 0 { simple } else { m.child(index, "simpleType") }
+    let restriction = m.child(id, "restriction")
+    if restriction != 0 {
+        let first = m.child(restriction, "enumeration")
+        if first != 0 { return ws_escape(m.nodes[first].attr("value")) }
+        return ws_sample(ws_local(m.nodes[restriction].attr("base")))
+    }
+    ws_sample(ws_local(kind))
+}
+
+// A single sample for repeated elements and the first branch of each choice
+// keep templates editable. Bound both recursion and breadth for recursive DTOs.
+priv struct WsBody {
+    text: str = ""
+    remaining: u64 = 2048
+    types: Vec<u64> = []
+}
+
+priv struct WsElement {
+    id: u64
+    name: str
+    ns: str
+}
+
+priv fn Metadata.fields(m: Metadata, index: u64, ns: str, indent: str, mut body: WsBody, depth: u64) {
+    if depth > 32 || body.remaining == 0 { return }
+    body.remaining -= 1
+    let node = m.nodes[index]
+    if node.tag == "extension" {
+        let base = m.resolve("complexType", index, node.attr("base"))
+        if base != 0 { m.fields(base, ns, indent, mut body, depth + 1) }
+    }
+    for i in node.children {
+        if body.remaining == 0 || body.text.len() > 262144 { break }
+        match m.nodes[i].tag {
+            "element" => {
+                if m.nodes[i].attr("maxOccurs") == "0" { continue }
+                let target = m.resolve("element", i, m.nodes[i].attr("ref"))
+                let id = if target == 0 { i } else { target }
+                let schema = m.schema(id)
+                let form = m.nodes[id].attr("form")
+                let qualified = form == "qualified" || target != 0 ||
+                    (form.is_empty() && m.nodes[schema].attr("elementFormDefault") == "qualified")
+                let uri = if qualified { m.nodes[schema].attr("targetNamespace") } else { "" }
+                let child = WsElement { id, name: m.nodes[id].attr("name"), ns: uri }
+                m.render(child, ns, indent, mut body, depth + 1)
+            },
+            "sequence" | "all" | "choice" | "complexContent" | "extension" => {
+                m.fields(i, ns, indent, mut body, depth + 1)
+            },
+            _ => continue,
+        }
+        if node.tag == "choice" { break }
+    }
+}
+
+priv fn Metadata.render(m: Metadata, element: WsElement, outer: str, indent: str, mut body: WsBody, depth: u64) {
+    let index = element.id
+    let name = element.name
+    let ns = element.ns
+    if body.remaining == 0 || !ws_name(name) { return }
+    body.remaining -= 1
+    body.text.push("\n$indent<$name")
+    if ns != outer { body.text.push(" xmlns=\"${ws_escape(ns)}\"") }
+    body.text.push(">")
+    let start = body.text.len()
+    let kind = m.nodes[index].attr("type")
+    let complex = m.resolve("complexType", index, kind)
+    let inner = if complex == 0 { m.child(index, "complexType") } else { complex }
+    if inner == 0 {
+        body.text.push(m.sample(index, kind))
+    } else if !body.types.contains(inner) {
+        body.types.push(inner)
+        m.fields(inner, ns, "$indent  ", mut body, depth + 1)
+        let _ = body.types.pop() ?? 0
+        if body.text.len() != start { body.text.push("\n$indent") }
+    }
+    body.text.push("</$name>")
+}
+
+priv fn Metadata.envelope(m: Metadata, op: u64, input: u64, version: str) -> str {
+    let contract = m.nodes[op].parent
+    let ns = m.nodes[m.nodes[contract].parent].attr("targetNamespace")
+    let message = m.resolve("message", input, m.nodes[input].attr("message"))
+    let part = m.child(message, "part")
+    let ref = m.nodes[part].attr("element")
+    let wrapper = m.nodes[op].attr("name")
+    let element = m.resolve("element", part, ref)
+    if ref.is_empty() {
+        element = m.globals.get("element $ns $wrapper") ?? m.globals.get("element * $wrapper") ?? 0
+    } else {
+        wrapper = ws_local(ref)
+        let uri = m.ns(part, ref)
+        if !uri.is_empty() { ns = uri }
+    }
+    if element != 0 { ns = m.nodes[m.schema(element)].attr("targetNamespace") }
+    let soap = if version == "1.2" {
+        "http://www.w3.org/2003/05/soap-envelope"
+    } else {
+        "http://schemas.xmlsoap.org/soap/envelope/"
+    }
+    let body = WsBody { text: "<s:Envelope xmlns:s=\"$soap\">\n  <s:Body>" }
+    m.render(WsElement { id: element, name: wrapper, ns }, "", "    ", mut body, 0)
+    body.text.push("\n  </s:Body>\n</s:Envelope>")
+    body.text
+}
+
+priv fn Metadata.soap_version(m: Metadata, id: u64) -> str {
+    let ns = m.ns(id, m.nodes[id].qualified)
+    if ns == "http://schemas.xmlsoap.org/wsdl/soap12/" || m.nodes[id].qualified.starts_with("soap12:") {
+        return "1.2"
+    }
+    "1.1"
+}
+
+priv fn Metadata.service(m: Metadata, mut result: Discovery) {
+    // WSDL files frequently expose both a SOAP service and HTTP GET ports.
+    // The exported collection belongs to one endpoint and its binding only.
+    let binding: u64 = 0
+    let version = "1.1"
+    for i in 1..m.nodes.len() {
+        let n = m.nodes[i]
+        if n.tag != "port" || m.nodes[n.parent].tag != "service" { continue }
+        let address = m.child(i, "address")
+        if address == 0 { continue }
+        let endpoint = m.nodes[address].attr("location")
+        if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") { continue }
+        if m.ns(address, m.nodes[address].qualified) == "http://schemas.xmlsoap.org/wsdl/http/" { continue }
+        binding = m.resolve("binding", i, n.attr("binding"))
+        result.name = m.nodes[n.parent].attr("name")
+        result.endpoint = move endpoint
+        version = m.soap_version(address)
+        break
+    }
+    if binding == 0 {
+        for root in m.nodes[0].children {
+            let item = m.child(root, "binding")
+            if item != 0 {
+                binding = item
+                version = m.soap_version(m.child(item, "binding"))
+                break
+            }
+        }
+    }
+    let contract = m.resolve("portType", binding, m.nodes[binding].attr("type"))
+    if contract == 0 {
+        for root in m.nodes[0].children {
+            contract = m.child(root, "portType")
+            if contract != 0 { break }
+        }
+    }
+    if result.name.is_empty() { result.name = m.nodes[1].attr("name") }
+    if result.name.is_empty() { result.name = m.nodes[contract].attr("name") }
+    if result.name.is_empty() { result.name = "WCF Service" }
+    let actions: Map<str, str> = Map.new()
+    for i in m.nodes[binding].children {
+        if m.nodes[i].tag != "operation" { continue }
+        let soap = m.child(i, "operation")
+        // Some CustomBinding exports use soap:address with soap12:operation.
+        if soap != 0 && m.soap_version(soap) == "1.2" { version = "1.2" }
+        if m.nodes[soap].attrs.contains("soapAction") {
+            actions.insert(m.nodes[i].attr("name"), m.nodes[soap].attr("soapAction"))
+        }
+    }
+    let source = if contract == 0 { binding } else { contract }
+    let size: u64 = 0
+    for i in m.nodes[source].children {
+        if m.nodes[i].tag != "operation" { continue }
+        let input = m.child(i, "input")
+        let name = m.nodes[i].attr("name")
+        if !ws_name(name) { continue }
+        let action = actions.get(name) ?? m.nodes[input].attr("Action")
+        let body = m.envelope(i, input, version)
+        size += body.len() + action.len() + name.len()
+        if result.operations.len() >= 512 || size > 8388608 {
+            result.error = "Too many operations or generated templates exceed 8 MiB."
+            return
+        }
+        result.operations.push(Operation { name, action, version: version.clone(), body })
+    }
+    if result.operations.is_empty() { result.error = "No SOAP operations found in the WSDL." }
+}
+
+pub fn discover(documents: Vec<str>) -> Discovery {
+    let m = Metadata {}
+    let result = Discovery {}
+    let total: u64 = 0
+    for i in 0..documents.len() {
+        total += documents[i].len()
+        if total > 16777216 || i >= 64 { return Discovery { error: "Service metadata exceeds 16 MiB or 64 files." } }
+        let error = m.parse(documents[i])
+        if !error.is_empty() { return Discovery { error } }
+        if i != 0 { continue }
+        for node in m.nodes {
+            if node.tag != "import" && node.tag != "include" { continue }
+            // Mono can advertise a help page for the built-in XML Schema namespace.
+            if node.tag == "import" && node.attr("namespace") == "http://www.w3.org/2001/XMLSchema" { continue }
+            let href = node.attr("schemaLocation")
+            if node.tag == "import" && href.is_empty() { href = node.attr("location") }
+            if !href.is_empty() && !result.imports.contains(href) {
+                result.imports.push(move href)
+                if result.imports.len() >= 64 { return Discovery { error: "Too many metadata imports." } }
+            }
+        }
+    }
+    if documents.is_empty() { return Discovery { error: "Provide WSDL metadata." } }
+    m.service(mut result)
+    result
+}
