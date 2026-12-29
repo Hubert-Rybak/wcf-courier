@@ -6,19 +6,21 @@ A local test client for WCF services. Give it a WSDL, pick an operation and send
 
 [Watch the 24-second demo](docs/film.mp4) · [Download the MP4](https://github.com/Hubert-Rybak/wcf-courier/raw/refs/heads/master/docs/film.mp4)
 
-## Get started
+## Download
 
-[Download the source](https://github.com/Hubert-Rybak/wcf-courier/archive/refs/heads/master.zip) or clone the repository. On Linux, install [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26), Clang 16 or newer, Node.js 22 or newer, npm and curl. We recommend curl 8.4 or newer.
+Choose your platform and extract the entire ZIP. Each [release](https://github.com/Hubert-Rybak/wcf-courier/releases/latest) includes the native server, the browser workspace and a launcher. You don't need Blood or Node.js to run it.
 
-Run these commands in the project directory.
+| Download | System | Start Courier |
+| --- | --- | --- |
+| [Windows ZIP](https://github.com/Hubert-Rybak/wcf-courier/releases/latest/download/Courier-windows-x64.zip) | Windows 10 or 11, x64 | Double-click `Start Courier.cmd` |
+| [Linux ZIP](https://github.com/Hubert-Rybak/wcf-courier/releases/latest/download/Courier-linux-x64.zip) | Linux x64 with glibc | Run `./start.sh` in the extracted folder |
+| [macOS ZIP](https://github.com/Hubert-Rybak/wcf-courier/releases/latest/download/Courier-macos-universal.zip) | macOS 15+, Apple silicon or Intel | Double-click `Start Courier.command` |
 
-```sh
-npm ci
-npm run build
-blood pkg fetch
-blood build
-./courier
-```
+Keep the terminal open while using Courier. Press Ctrl+C there to stop it. To contact external services, you need curl on your PATH. We recommend curl 8.4 or newer.
+
+Windows may warn about the unsigned executable. The macOS executable is ad hoc signed and has no Apple notarization. You can compare the ZIP's SHA-256 hash with [SHA256SUMS.txt](https://github.com/Hubert-Rybak/wcf-courier/releases/latest/download/SHA256SUMS.txt).
+
+## Try a request
 
 Open [localhost:3000](http://localhost:3000). On first launch, **GetCustomer** shows a reply from one of three built-in services. Change `1042` to `1043` and click **Send** to look up Jordan Lee. Try `0` to see a SOAP fault. All nine sample operations work offline.
 
@@ -67,7 +69,21 @@ You can also click **+** and write an envelope yourself. Enter the action withou
 
 [Blood](https://blood-lang.org) handles [service discovery](wsdl.blood), [XML formatting](format.blood), the [local server](main.blood) and the [sample services](demo.blood). The [HTTP client](transport.blood) passes the URL, headers and body to the system's curl through a pipe. This keeps them out of the command line and uses the system's TLS certificate checks.
 
-The browser interface uses JavaScript and [CodeMirror](https://codemirror.net/). The fonts and editor ship in the local bundle. Node.js is only needed to build that bundle and run browser tests.
+The browser interface uses JavaScript and [CodeMirror](https://codemirror.net/). The fonts and editor ship in the local bundle. Node.js is used to build the bundle and run tests.
+
+## Build from source
+
+[Download the source](https://github.com/Hubert-Rybak/wcf-courier/archive/refs/heads/master.zip) or clone the repository. On Linux, install [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26), Clang 16 or newer, Node.js 22 or newer, npm and curl. We recommend curl 8.4 or newer.
+
+Run these commands in the project directory.
+
+```sh
+npm ci
+npm run build
+blood pkg fetch
+blood build
+./courier
+```
 
 ## Development and tests
 
@@ -84,3 +100,11 @@ npm test
 The [browser test](tests/browser.mjs) starts Courier on port 3987 and a separate SOAP server. Set `CHROMIUM` if Chromium is outside `/usr/bin/chromium`, or `COURIER_BIN` to test another build.
 
 We tested on Linux with Blood 0.0.26, Clang 19, curl 8.14 and Chromium. We also sent requests to Mono 6.12 WCF services using `BasicHttpBinding` and a SOAP 1.2 text `CustomBinding`. Those checks covered linked schemas, nested records, Unicode and HTTP 500 faults.
+
+## Release builds
+
+Publishing a GitHub Release runs [Release downloads](.github/workflows/release.yml) for its tag. Every job runs the Blood tests and checks the extracted ZIP. Windows and Linux runners [launch the packaged app](tests/release.mjs) and send a SOAP request to a local server.
+
+The [macOS build](tools/build-macos.sh) cross-compiles on Ubuntu using Clang, LLVM and Zig's libSystem interface. It checks both architectures, their deployment targets and the presence of ad hoc signatures. These checks do not run the app on a Mac. Once all three builds pass, the workflow attaches the ZIPs and their checksums to the release.
+
+To test a branch before tagging, choose **Actions → Release downloads → Run workflow**. Manual runs leave the packages in GitHub Actions and don't change any releases.
