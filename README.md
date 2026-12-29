@@ -13,10 +13,12 @@ Choose your platform and extract the entire ZIP. Each [release](https://github.c
 | Download | System | Start Courier |
 | --- | --- | --- |
 | [Windows ZIP](https://github.com/Hubert-Rybak/wcf-courier/releases/latest/download/Courier-windows-x64.zip) | Windows 10 or 11, x64 | Double-click `Start Courier.cmd` |
-| [Linux ZIP](https://github.com/Hubert-Rybak/wcf-courier/releases/latest/download/Courier-linux-x64.zip) | Linux x64 with glibc | Run `./start.sh` in the extracted folder |
+| [Linux ZIP](https://github.com/Hubert-Rybak/wcf-courier/releases/latest/download/Courier-linux-x64.zip) | Linux x64 with glibc 2.34+ | Run `./start.sh` in the extracted folder |
 | [macOS ZIP](https://github.com/Hubert-Rybak/wcf-courier/releases/latest/download/Courier-macos-universal.zip) | macOS 15+, Apple silicon or Intel | Double-click `Start Courier.command` |
 
 Keep the terminal open while using Courier. Press Ctrl+C there to stop it. To contact external services, you need curl on your PATH. We recommend curl 8.4 or newer.
+
+If Windows reports a missing `VCRUNTIME140.dll`, install the [Microsoft Visual C++ x64 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe).
 
 Windows may warn about the unsigned executable. The macOS executable is ad hoc signed and has no Apple notarization. You can compare the ZIP's SHA-256 hash with [SHA256SUMS.txt](https://github.com/Hubert-Rybak/wcf-courier/releases/latest/download/SHA256SUMS.txt).
 
