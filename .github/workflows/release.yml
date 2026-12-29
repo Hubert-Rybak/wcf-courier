@@ -1,0 +1,155 @@
+name: Release downloads
+
+on:
+  release:
+    types: [published]
+  # Test all packages without modifying a release.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: 0.0.26
+
+jobs:
+  build:
+    name: Build and test ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            os: ubuntu-24.04
+            sdk: linux-x86_64.tar.gz
+            sha256: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
+          - platform: windows-x64
+            os: windows-2025
+            sdk: windows-x86_64.zip
+            sha256: 99ce754484151e748bb0a02d67c5e2889c25ba56f1b1a805a28bc4d96d3f3cbb
+          - platform: macos-universal
+            os: macos-15
+            sdk: macos-arm64.tar.gz
+            sha256: d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028
+    steps:
+      - if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install pinned Blood SDK
+        working-directory: ${{ runner.temp }}
+        shell: bash
+        env:
+          SDK: ${{ matrix.sdk }}
+          SHA256: ${{ matrix.sha256 }}
+        run: |
+          file="blood-$BLOOD_VERSION-$SDK"
+          curl --retry 4 -fsSLo "$file" "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/$file"
+          python - "$file" <<'PYTHON'
+          import hashlib, os, sys
+          with open(sys.argv[1], 'rb') as sdk:
+              if hashlib.file_digest(sdk, "sha256").hexdigest() != os.environ["SHA256"]:
+                  sys.exit("Unexpected Blood SDK checksum")
+          PYTHON
+          mkdir blood
+          case "$RUNNER_OS" in
+            Windows)
+              python -m zipfile -e "$file" blood
+              echo "$RUNNER_TEMP\blood\bin" >> "$GITHUB_PATH"
+              echo 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
+              echo 'BLOOD_CPU=x86-64' >> "$GITHUB_ENV"
+              ;;
+            Linux|macOS)
+              tar xzf "$file" -C blood
+              echo "$PWD/blood" >> "$GITHUB_PATH"
+              if [[ "$RUNNER_OS" == Linux ]]; then
+                echo "BLOOD_CC=$(command -v clang-18 || command -v clang)" >> "$GITHUB_ENV"
+                echo 'BLOOD_CPU=x86-64' >> "$GITHUB_ENV"
+              else
+                echo "BLOOD_CC=$(xcrun --find clang)" >> "$GITHUB_ENV"
+              fi
+              ;;
+          esac
+
+      - name: Build the browser workspace and test Blood
+        shell: bash
+        run: |
+          npm ci
+          npm run build
+          blood --version
+          blood pkg fetch
+          blood --frozen test --engine native
+
+      - name: Compile the server
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Windows) blood --frozen build -o courier.exe ;;
+            Linux) blood --frozen build -o courier ;;
+            macOS)
+              blood --frozen build --target macos-arm64 -o courier-arm64
+              BLOOD_CPU=x86-64 blood --frozen build --target macos-x64 -o courier-intel
+              lipo -create courier-arm64 courier-intel -output courier
+              codesign --force --sign - courier
+              codesign --verify --strict courier
+              lipo -verify_arch arm64 x86_64 courier
+              ;;
+          esac
+
+      - name: Package and test the extracted download
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          python tools/package.py "$PLATFORM" "$RUNNER_TEMP/blood"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            python -m zipfile -e "dist/Courier-$PLATFORM.zip" "$RUNNER_TEMP/unpacked"
+          else
+            unzip -q "dist/Courier-$PLATFORM.zip" -d "$RUNNER_TEMP/unpacked"
+          fi
+          node tests/release.mjs "$RUNNER_TEMP/unpacked/Courier"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.platform }}
+          path: dist/Courier-${{ matrix.platform }}.zip
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Attach downloads and checksums
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: dist
+      - name: Upload to the triggering release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+        working-directory: dist
+        shell: bash
+        run: |
+          files=(Courier-linux-x64.zip Courier-macos-universal.zip Courier-windows-x64.zip)
+          sha256sum "${files[@]}" > SHA256SUMS.txt
+          gh release upload "$TAG" "${files[@]}" SHA256SUMS.txt --clobber
