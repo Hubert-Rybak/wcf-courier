@@ -2,6 +2,8 @@
 
 import argparse
 import json
+import os
+import re
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
@@ -79,8 +81,20 @@ def package(platform, sdk):
         launcher = WINDOWS_START.replace("\n", "\r\n") if windows else UNIX_START
         add(archive, LAUNCHERS[platform], launcher, executable=True)
         add(archive, "GETTING-STARTED.txt", instructions(platform))
+        # Screenshots, source and the demo film live on GitHub, outside the ZIP.
+        guide = (ROOT / "README.md").read_text(encoding="utf-8")
+        rev = os.environ.get("GITHUB_SHA", "master")
+        repo = "Hubert-Rybak/wcf-courier"
+        guide = re.sub(
+            r"\]\((?!https?://|#)([^)]+)\)",
+            lambda m: f"](https://github.com/{repo}/blob/{rev}/{m[1]})",
+            guide,
+        )
+        guide = guide.replace(f"https://github.com/{repo}/blob/{rev}/docs/",
+                              f"https://raw.githubusercontent.com/{repo}/{rev}/docs/")
+        add(archive, "README.md", guide)
         for name in (
-            "README.md", "web/index.html", "web/logo.svg", "public/app.js",
+            "web/index.html", "web/logo.svg", "public/app.js",
             "public/app.js.LEGAL.txt", "public/app.css",
             "public/inter-latin-wght-normal.woff2",
             "public/jetbrains-mono-latin-wght-normal.woff2",

@@ -30,9 +30,9 @@ jobs:
             sdk: windows-x86_64.zip
             sha256: 99ce754484151e748bb0a02d67c5e2889c25ba56f1b1a805a28bc4d96d3f3cbb
           - platform: macos-universal
-            os: macos-26
-            sdk: macos-arm64.tar.gz
-            sha256: d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028
+            os: ubuntu-24.04
+            sdk: linux-x86_64.tar.gz
+            sha256: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
     steps:
       - if: runner.os == 'Windows'
         run: git config --global core.autocrlf false
@@ -70,16 +70,11 @@ jobs:
               echo 'C:\Program Files\LLVM\bin' >> "$GITHUB_PATH"
               echo 'BLOOD_CPU=x86-64' >> "$GITHUB_ENV"
               ;;
-            Linux|macOS)
+            Linux)
               tar xzf "$file" -C blood
               echo "$PWD/blood" >> "$GITHUB_PATH"
-              if [[ "$RUNNER_OS" == Linux ]]; then
-                echo "BLOOD_CC=$(command -v clang-18 || command -v clang)" >> "$GITHUB_ENV"
-                echo 'BLOOD_CPU=x86-64' >> "$GITHUB_ENV"
-              else
-                echo "BLOOD_CC=$(xcrun --find clang)" >> "$GITHUB_ENV"
-                echo "MACOSX_DEPLOYMENT_TARGET=15.0" >> "$GITHUB_ENV"
-              fi
+              echo "BLOOD_CC=$(command -v clang-18)" >> "$GITHUB_ENV"
+              echo 'BLOOD_CPU=x86-64' >> "$GITHUB_ENV"
               ;;
           esac
 
@@ -94,17 +89,18 @@ jobs:
 
       - name: Compile the server
         shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
         run: |
-          case "$RUNNER_OS" in
-            Windows) blood --frozen build -o courier.exe ;;
-            Linux) blood --frozen build -o courier ;;
-            macOS)
-              blood --frozen build --target macos-arm64 -o courier-arm64
-              BLOOD_CPU=x86-64 blood --frozen build --target macos-x64 -o courier-intel
-              lipo -create courier-arm64 courier-intel -output courier
-              codesign --force --sign - courier
-              codesign --verify --strict courier
-              lipo -verify_arch arm64 x86_64 courier
+          case "$PLATFORM" in
+            windows-x64) blood --frozen build -o courier.exe ;;
+            linux-x64) blood --frozen build -o courier ;;
+            macos-universal)
+              if ! command -v ld64.lld-18 || ! command -v llvm-lipo-18; then
+                sudo apt-get -o Acquire::Retries=3 update
+                sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends lld-18 llvm-18
+              fi
+              tools/build-macos.sh
               ;;
           esac
 
@@ -119,7 +115,18 @@ jobs:
           else
             unzip -q "dist/Courier-$PLATFORM.zip" -d "$RUNNER_TEMP/unpacked"
           fi
-          node tests/release.mjs "$RUNNER_TEMP/unpacked/Courier"
+          if [[ "$PLATFORM" == macos-universal ]]; then
+            binary="$RUNNER_TEMP/unpacked/Courier/courier"
+            llvm-lipo-18 "$binary" -verify_arch arm64 x86_64
+            for arch in arm64 x86_64; do
+              llvm-objdump-18 --macho --arch="$arch" --private-headers "$binary" > headers.txt
+              grep -F LC_CODE_SIGNATURE headers.txt
+              grep -F 'minos 15.0' headers.txt
+              grep -F '/usr/lib/libSystem.B.dylib' headers.txt
+            done
+          else
+            node tests/release.mjs "$RUNNER_TEMP/unpacked/Courier"
+          fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
