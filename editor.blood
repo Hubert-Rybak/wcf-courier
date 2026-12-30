@@ -155,7 +155,9 @@ priv fn Editor.history(mut e: Editor, redo: bool) {
 
 // Returns whether the key belongs to the editor. Text input and clipboard
 // commands are routed separately by the native window.
-pub fn Editor.key(mut e: Editor, key: str, shift: bool, ctrl: bool) -> bool {
+pub fn Editor.key(mut e: Editor, key: str, modifiers: bloodui.Modifiers = bloodui.Modifiers {}) -> bool {
+    let ctrl = modifiers.control || modifiers.platform
+    let shift = modifiers.shift
     let start = std.num.min(e.anchor, e.caret)
     let end = std.num.max(e.anchor, e.caret)
     match key {
@@ -211,4 +213,15 @@ pub fn Editor.reveal(mut e: Editor, rows: u64, columns: u64) {
     e.page = std.num.max(rows, 1)
     e.top = editor_scroll(e.top, row, e.page)
     e.left = editor_scroll(e.left, col, std.num.max(columns, 1))
+}
+
+pub fn Editor.visible_width(e: Editor, rows: u64) -> u64 {
+    let width: u64 = 0
+    for row in e.top..std.num.min(e.rows(),e.top+rows) {
+        let (first,last) = e.bounds(row)
+        if last-first > width {
+            width = std.num.max(width,std.text.grapheme_count(e.text[first..last]))
+        }
+    }
+    width
 }

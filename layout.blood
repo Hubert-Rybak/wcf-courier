@@ -14,12 +14,16 @@ pub fn Canvas.sidebar(mut p: Canvas, s: Desk, width: f32) {
     let matches: u64 = 0
     let total = if s.recent { s.history.len() } else { s.calls.len() }
     for i in 0..total {
-        if top + 60.0 > p.h - 70.0 { break }
         let name = if s.recent { s.history[i].call.name.clone() } else { s.calls[i].name.clone() }
         let section = if s.recent { "This session" } else { s.calls[i].group.clone() }
         if !query.is_empty() && !std.text.ascii_lower_str("$section $name").contains(query) { continue }
         matches += 1
         if matches <= s.list_top { continue }
+        let required = if group == section { 33.0 } else { 73.0 }
+        if top + required > p.h-98.0 {
+            p.button(.More,"More requests",13.0,p.h-101.0,width-26.0,.Ghost,26.0)
+            break
+        }
         if group != section {
             group = section.clone()
             if top > 159.0 { top += 9.0 }
@@ -84,7 +88,9 @@ pub fn Canvas.response(mut p: Canvas, s: Desk, x: f32, w: f32, y: f32) {
     p.write("Response",x+17.0,y,82.0,50.0,t.foreground,14.0,ui.FACE_SEMIBOLD)
     if s.reply.status > 0 {
         let ok = s.reply.status < 300
-        let status = if ok { "${s.reply.status} OK" } else { "${s.reply.status} Error" }
+        let status = if s.reply.status == 200 { "200 OK" }
+            else if s.reply.status >= 400 { "${s.reply.status} Error" }
+            else { "HTTP ${s.reply.status}" }
         let color = if ok { bloodui.rgb(if s.light { 0x116A4C } else { 0x52DBAA }) } else { t.destructive }
         p.rect(x+104.0,y+13.0,83.0,24.0,if ok { bloodui.rgb(if s.light { 0xD6F4E9 } else { 0x183630 }) } else { t.accent },5.0)
         p.write(status,x+104.0,y+13.0,83.0,24.0,color,12.0,ui.FACE_SEMIBOLD,1)
@@ -99,15 +105,15 @@ pub fn Canvas.response(mut p: Canvas, s: Desk, x: f32, w: f32, y: f32) {
     p.button(.Copy,"Copy",right-178.0,y+9.0,54.0)
     p.button(.Export,"Export",right-122.0,y+9.0,60.0)
     p.button(.Expand,if s.expanded { "Split" } else { "Full" },right-60.0,y+9.0,60.0)
-    p.field(s,OUTPUT,x+8.0,y+52.0,w-16.0,p.h-y-84.0,if s.working { "Waiting for response…" } else { "Send a request to see the response" })
+    p.field(s,OUTPUT,x+8.0,y+52.0,w-16.0,p.h-y-84.0,if s.working { "Waiting for response…" } else if s.reply.status > 0 { "Empty response body" } else { "Send a request to see the response" })
 }
 
 pub fn Canvas.panel(mut p: Canvas, s: Desk) {
     let t = p.t.clone()
     let w = std.num.min(p.w-64.0,720.0)
     let x = (p.w-w)/2.0
-    let y: f32 = 114.0
-    let h = std.num.min(p.h-y-70.0,438.0)
+    let h = std.num.min(p.h-138.0,438.0)
+    let y = std.num.min(114.0,(p.h-h+48.0)/2.0)
     p.rect(x-27.0,y-24.0,w+54.0,h+48.0,t.border,12.0)
     p.rect(x-26.0,y-23.0,w+52.0,h+46.0,t.card,11.0)
     let title = match s.page {
@@ -133,8 +139,8 @@ pub fn Canvas.panel(mut p: Canvas, s: Desk) {
             p.field(s,SOURCE,x,y+107.0,w,if s.source_tab == 0 { 38.0 } else { h-220.0 },hint)
             if s.source_tab == 0 {
                 p.write("For WCF services with linked schemas, try ?singleWsdl.",x,y+164.0,w,25.0,t.muted_foreground)
-                p.write("Offline example",x,y+225.0,w,22.0,t.foreground,13.0,ui.FACE_SEMIBOLD)
-                p.write("$DESKTOP_SAMPLES/CustomerService.svc?wsdl",x,y+253.0,w,22.0,t.primary,13.0,ui.FACE_MONO)
+                p.write("Try the offline example",x,y+216.0,w,22.0,t.foreground,13.0,ui.FACE_SEMIBOLD)
+                p.button(.Example,"$DESKTOP_SAMPLES/CustomerService.svc?wsdl",x,y+244.0,382.0,.Active)
             }
         }
         .Save => {
@@ -162,6 +168,7 @@ pub fn Canvas.panel(mut p: Canvas, s: Desk) {
             p.write("Ctrl / Cmd + N         New request",x,y+179.0,w,24.0,t.muted_foreground,14.0,ui.FACE_MONO)
             p.write("Ctrl / Cmd + I         Import WSDL",x,y+208.0,w,24.0,t.muted_foreground,14.0,ui.FACE_MONO)
             p.write("Alt + Shift + F        Format XML",x,y+237.0,w,24.0,t.muted_foreground,14.0,ui.FACE_MONO)
+            p.write("Shift + scroll         Scroll horizontally",x,y+266.0,w,24.0,t.muted_foreground,14.0,ui.FACE_MONO)
             p.write("Courier 1.1   /   Native desktop client built with BloodUI",x,y+304.0,w,26.0,t.primary)
         }
     }

@@ -53,7 +53,7 @@ priv fn Desk.key_down(mut s: Desk, k: bloodui.Keystroke, win: bloodui.NativeWind
             if i == LABEL { GROUP } else { LABEL }
         } else if s.page != .Request { i }
         else if i == ENDPOINT { ACTION }
-        else if i == ACTION { BODY }
+        else if i == ACTION { if s.request_tab == 1 { HEADERS } else if s.request_tab == 2 { if s.auth == 1 { USERNAME } else if s.auth == 2 { SECRET } else { ENDPOINT } } else { BODY } }
         else if i == USERNAME { SECRET }
         else { ENDPOINT }
         return
@@ -76,7 +76,7 @@ priv fn Desk.key_down(mut s: Desk, k: bloodui.Keystroke, win: bloodui.NativeWind
     }
     let changes = key == "delete" || key == "backspace" || (ctrl && (key == "z" || key == "y"))
     if changes && i == OUTPUT { return }
-    if s.fields[i].key(key,shift,ctrl) {
+    if s.fields[i].key(key,k.modifiers) {
         if changes { s.edited() }
         return
     }
@@ -114,14 +114,23 @@ priv fn Desk.mouse(mut s: Desk, event: bloodui.MouseEvent, hits: Vec<Hit>, win: 
     if event is .Scroll(scroll) {
         let up = scroll.delta.y.value < 0.0
         if found is .Some(h) && h.action is .Focus(i) && multiline(s,i) {
+            if scroll.modifiers.shift || scroll.delta.x.value != 0.0 {
+                let left = s.fields[i].left
+                let backward = if scroll.delta.x.value == 0.0 { up } else { scroll.delta.x.value < 0.0 }
+                let width = s.fields[i].visible_width(h.rows)
+                let limit = width - std.num.min(width,h.cols)
+                s.fields[i].left = if backward { left-std.num.min(left,5) } else { std.num.min(limit,left+5) }
+                return
+            }
             let count = s.fields[i].rows()
             let top = s.fields[i].top
             let limit = count - std.num.min(count,h.rows)
             s.fields[i].top = if up { top-std.num.min(top,3) } else { std.num.min(limit,top+3) }
         } else if s.pointer_x < 251.0 && s.sidebar {
-            let count = if s.recent { s.history.len() } else { s.calls.len() }
             if up && s.list_top > 0 { s.list_top -= 1 }
-            if !up && s.list_top+1 < count { s.list_top += 1 }
+            if !up {
+                for hit in hits { if hit.action == .More { s.list_top += 1; break } }
+            }
         }
         return
     }
@@ -132,6 +141,7 @@ priv fn Desk.mouse(mut s: Desk, event: bloodui.MouseEvent, hits: Vec<Hit>, win: 
         s.pointer(hit,down.modifiers.shift)
         s.dragging = true
     } else if hit.action == .Copy {
+        if s.fields[OUTPUT].text.is_empty() { s.info("No response to copy.",true); return }
         let ok = win.write_clipboard(s.fields[OUTPUT].text)
         if ok { s.info("Response copied") } else { s.info("Clipboard unavailable.", true) }
     } else { s.act(hit.action) }

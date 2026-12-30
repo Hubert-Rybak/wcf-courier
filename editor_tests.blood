@@ -4,17 +4,17 @@ test "editor uses graphemes and preserves line endings" {
     let e = Editor.new("a👩‍💻e\u{301}\r\nŁódź\n")
     assert e.rows() == 3
     e.point(0, 1, false)
-    assert e.key("right", true, false)
+    assert e.key("right", bloodui.Modifiers { shift: true })
     assert e.selected() == "👩‍💻"
     assert e.cursor() == (0u64, 2u64)
-    assert e.key("right", false, false)
-    assert e.key("delete", false, false)
+    assert e.key("right")
+    assert e.key("delete")
     assert e.text == "a👩‍💻\r\nŁódź\n"
-    assert e.key("right", false, false)
+    assert e.key("right")
     assert e.cursor() == (1u64, 0u64)
-    assert e.key("backspace", false, false)
+    assert e.key("backspace")
     assert e.text == "a👩‍💻Łódź\n"
-    assert e.key("backspace", false, false)
+    assert e.key("backspace")
     assert e.text == "aŁódź\n"
     e.point(std.u64.MAX, std.u64.MAX, false)
     assert e.cursor() == (1u64, 0u64)
@@ -29,50 +29,50 @@ test "editor undo restores selection direction and redo tracks only the active b
     e.replace("Żółć")
     assert e.text == "<x>Żółć</x>"
     assert e.cursor() == (0u64, 7u64)
-    assert e.key("z", false, true)
+    assert e.key("z", bloodui.Modifiers { control: true })
     assert e.anchor > e.caret && e.selected() == "one\ntwo"
-    assert e.key("y", false, true)
+    assert e.key("y", bloodui.Modifiers { control: true })
     assert e.selected() == "" && e.text == "<x>Żółć</x>"
-    assert e.key("a", false, true)
-    assert e.key("backspace", false, false)
+    assert e.key("a", bloodui.Modifiers { control: true })
+    assert e.key("backspace")
     assert e.text.is_empty() && e.rows() == 1
-    assert e.key("z", false, true)
+    assert e.key("z", bloodui.Modifiers { control: true })
     assert e.selected() == "<x>Żółć</x>"
     e.replace("new")
-    assert e.key("z", true, true)
+    assert e.key("z", bloodui.Modifiers { shift: true, control: true })
     assert e.text == "new"
-    assert !e.key("c", false, true)
+    assert !e.key("c", bloodui.Modifiers { control: true })
 }
 
 test "editor preserves the desired column and scrolls the caret into the viewport" {
     let e = Editor.new("12345\nx\n1234567\n\n123456")
     e.point(0, 5, false)
-    assert e.key("down", false, false)
+    assert e.key("down")
     assert e.cursor() == (1u64, 1u64)
-    assert e.key("down", false, false)
+    assert e.key("down")
     assert e.cursor() == (2u64, 5u64)
     e.reveal(2, 4)
     assert e.top == 1 && e.left == 2
-    assert e.key("pagedown", true, false)
+    assert e.key("pagedown", bloodui.Modifiers { shift: true })
     assert e.cursor() == (4u64, 5u64) && e.selected() == "67\n\n12345"
-    assert e.key("pageup", false, false)
+    assert e.key("pageup")
     assert e.cursor() == (2u64, 5u64)
-    assert e.key("home", false, false)
+    assert e.key("home")
     assert e.cursor() == (2u64, 0u64)
-    assert e.key("end", false, true)
+    assert e.key("end", bloodui.Modifiers { control: true })
     assert e.caret == e.text.len()
-    assert e.key("home", false, true)
+    assert e.key("home", bloodui.Modifiers { control: true })
     e.reveal(0, 0)
     assert e.top == 0 && e.left == 0
 }
 
 test "editor limits history even while typing at the end of one long line" {
     let e = Editor.new("a")
-    assert e.key("end", false, false)
+    assert e.key("end")
     for _ in 0..140 { e.replace("x") }
-    for _ in 0..140 { assert e.key("z", false, true) }
+    for _ in 0..140 { assert e.key("z", bloodui.Modifiers { control: true }) }
     assert e.text == "axxxxxxxxxxxx"
-    assert e.key("z", true, true)
+    assert e.key("z", bloodui.Modifiers { shift: true, control: true })
     assert e.text.len() == 14
 }
 
@@ -81,13 +81,13 @@ test "editor binds combining marks to a new base and handles empty edges" {
     e.replace("e")
     assert e.cursor() == (0u64, 1u64)
     assert e.caret == e.position(0, 1)
-    assert e.key("left", false, false) && e.caret == 0
-    assert e.key("backspace", false, false)
-    assert e.key("delete", false, false)
+    assert e.key("left") && e.caret == 0
+    assert e.key("backspace")
+    assert e.key("delete")
     assert e.text == "x"
-    assert e.key("delete", false, false)
-    assert e.key("delete", false, false)
+    assert e.key("delete")
+    assert e.key("delete")
     assert e.rows() == 1 && e.text.is_empty()
-    assert e.key("z", false, true)
+    assert e.key("z", bloodui.Modifiers { control: true })
     assert e.text == "x"
 }

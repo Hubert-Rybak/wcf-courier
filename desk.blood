@@ -18,7 +18,7 @@ pub const NONE: u64 = std.u64.MAX
 pub enum Page { Request, Import, Save, Export, Remove, Help }
 @derive(Copy, Eq)
 pub enum Action {
-    Idle, Focus(u64), Choose(u64), Collection, Recent, Clear, New, Save, Import, Remove,
+    Idle, More, Example, Focus(u64), Choose(u64), Collection, Recent, Clear, New, Save, Import, Remove,
     Version, Submit, Format, RequestTab(u64), ResponseTab(u64), Auth(u64), Source(u64),
     Cancel, Accept, Copy, Export, Help, Theme, Indent, Timeout, Expand, ToggleSidebar
 }
@@ -141,11 +141,12 @@ pub fn Desk.snapshot(s: Desk) -> SavedCall {
 
 pub fn Desk.response(mut s: Desk) {
     let text = if !s.reply.error.is_empty() { s.reply.error.clone() }
+    else if s.reply.status == 0 { "" }
     else if s.response_tab == 2 {
         let out = "HTTP ${s.reply.status} ${s.reply.reason}"
         for h in s.reply.headers { out.push("\n${h.name}: ${h.value}") }
         move out
-    } else if s.response_tab == 0 && s.reply.body.trim().starts_with("<") {
+    } else if s.response_tab == 0 {
         pretty_xml(s.reply.body, s.indent) ?? s.reply.body.clone()
     } else { s.reply.body.clone() }
     s.set(OUTPUT, move text)
@@ -205,7 +206,7 @@ pub fn Desk.finish(mut s: Desk, move result: Finished) needs { std.sys.Fs } {
             if s.reply.error.is_empty() { s.info("") } else { s.info("Request failed", true) }
             let entry = Entry { call: sanitized(s.snapshot()), result: s.reply.clone(), elapsed: s.elapsed }
             let next: Vec<Entry> = [move entry]
-            let size = s.reply.body.len()
+            let size = s.reply.body.len() + s.fields[BODY].text.len()
             for item in s.history {
                 size += item.result.body.len() + item.call.body.len()
                 if size > 12_000_000 || next.len() >= 50 { break }
@@ -216,10 +217,17 @@ pub fn Desk.finish(mut s: Desk, move result: Finished) needs { std.sys.Fs } {
         .Imported(service) => {
             if !service.error.is_empty() { s.info(service.error.clone(), true); return }
             if service.operations.is_empty() { s.info("No SOAP operations found.", true); return }
+            // Preserve edited requests when a contract is imported again.
+            let collection = service.name.clone()
+            let suffix: u64 = 1
+            while s.calls.any({ item => item.group == collection }) {
+                suffix += 1
+                collection = "${service.name} ($suffix)"
+            }
             let imported: Vec<SavedCall> = []
             for op in service.operations {
                 imported.push(SavedCall {
-                    name: op.name.clone(), group: service.name.clone(), version: op.version.clone()
+                    name: op.name.clone(), group: collection.clone(), version: op.version.clone()
                     endpoint: service.endpoint.clone(), body: op.body.clone(), action: op.action.clone()
                 })
             }
@@ -306,6 +314,11 @@ pub fn Desk.act(mut s: Desk, a: Action) needs { std.sys.Fs } {
                 s.load(move call, i)
             }
         }
+        .More => s.list_top += 1
+        .Example => {
+            s.set(SOURCE, "$DESKTOP_SAMPLES/CustomerService.svc?wsdl")
+            s.focus = SOURCE
+        }
         .Focus(id) => s.focus = id
         .Collection | .Recent => { s.recent = a == .Recent; s.list_top = 0 }
         .Clear => { s.history.clear(); s.list_top = 0 }
@@ -346,14 +359,22 @@ pub fn Desk.act(mut s: Desk, a: Action) needs { std.sys.Fs } {
         .RequestTab(i) => { s.request_tab = i; s.focus = if i == 0 { BODY } else if i == 1 { HEADERS } else { NONE } }
         .ResponseTab(i) => { s.response_tab = i; s.response(); s.focus = OUTPUT }
         .Auth(i) => { s.auth = i; s.set(SECRET, ""); s.focus = if i == 1 { USERNAME } else if i == 2 { SECRET } else { NONE } }
-        .Export => { s.page = .Export; s.set(FILE_PATH, ""); s.focus = FILE_PATH }
+        .Export => {
+            if s.fields[OUTPUT].text.is_empty() { s.info("No response to export.",true); return }
+            s.page = .Export
+            s.set(FILE_PATH, "")
+            s.focus = FILE_PATH
+        }
         .Help => { s.page = .Help; s.focus = NONE }
         .Cancel => { s.page = .Request; s.focus = BODY }
         .Accept => s.accept()
         .Theme => s.light = !s.light
         .Expand => { s.expanded = !s.expanded; s.focus = OUTPUT }
         .ToggleSidebar => s.sidebar = !s.sidebar
-        .Indent => s.indent = if s.indent == 2 { 4 } else { 2 }
+        .Indent => {
+            s.indent = if s.indent == 2 { 4 } else { 2 }
+            if s.response_tab == 0 { s.response() }
+        }
         .Timeout => s.timeout = match s.timeout { 30 => 60, 60 => 120, 120 => 10, _ => 30 }
         _ => {}
     }

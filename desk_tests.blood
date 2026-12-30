@@ -148,3 +148,26 @@ test "desk exports the selected response view and refuses to overwrite a file" {
         assert !s.error && std.sys.Fs.read_text("headers.txt")? == "HTTP 200 OK"
     }
 }
+
+test "the Pretty view accepts an XML declaration after a UTF-8 byte order mark" {
+    let s = Desk.new("", [])
+    let xml = "\u{FEFF}<?xml version=\"1.0\"?><Envelope><Body>42</Body></Envelope>"
+    s.reply = Reply { status: 200, body: xml.clone() }
+    s.response()
+    assert s.fields[OUTPUT].text.contains("\n  <Body>42</Body>\n")
+    s.response_tab = 1
+    s.response()
+    assert s.fields[OUTPUT].text == xml
+}
+
+test "reimporting a service preserves the original collection" {
+    provide { std.sys.MemFs(), std.sys.SystemProcess, std.sys.Clock.Live } {
+        let s = Desk.new("library.json", demo_library())
+        s.act(.Import)
+        s.act(.Example)
+        s.finish(.Imported(metadata(Import { url: s.fields[SOURCE].text.clone(), documents: [] })))
+        assert s.group == "CustomerService (2)"
+        assert s.calls[4].group == "CustomerService"
+        assert s.calls.len() == 13
+    }
+}
