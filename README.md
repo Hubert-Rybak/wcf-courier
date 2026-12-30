@@ -1,17 +1,18 @@
 <h1 align="center">
-  <img src="https://raw.githubusercontent.com/Hubert-Rybak/wcf-courier/master/web/logo.svg" width="36" height="36" alt="" align="absmiddle">
+  <img src="tools/Courier.png" width="38" height="38" alt="" align="absmiddle">
   Courier
 </h1>
 
 <p align="center">
-  <strong>A local SOAP client for Windows Communication Foundation (WCF).</strong><br>
-  Import a WSDL, edit XML, and inspect SOAP faults without writing a .NET client.
+  <strong>A native desktop client for testing WCF and SOAP services.</strong><br>
+  Import a WSDL, send an envelope, and read the reply or fault in the same window.
 </p>
 
 <p align="center">
   <a href="https://github.com/Hubert-Rybak/wcf-courier/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Hubert-Rybak/wcf-courier?color=eb5b2b&amp;label=release"></a>
   <a href="https://github.com/Hubert-Rybak/wcf-courier/actions/workflows/release.yml"><img alt="Release builds" src="https://img.shields.io/github/actions/workflow/status/Hubert-Rybak/wcf-courier/release.yml?event=release&amp;label=build"></a>
   <a href="https://blood-lang.org/"><img alt="Built with Blood" src="https://img.shields.io/badge/built%20with-Blood-a02e3a"></a>
+  <a href="https://blood-ui.com/"><img alt="Native UI by BloodUI" src="https://img.shields.io/badge/desktop-BloodUI-25272e"></a>
 </p>
 
 <p align="center">
@@ -26,101 +27,108 @@
 
 ## Download
 
-Courier runs a small server on your computer. The browser interface, XML editor, and fonts ship in the ZIP. You don't need an account, the .NET SDK, Blood, or Node.js.
+Courier opens directly in a [BloodUI](https://blood-ui.com/) window. The editor, WSDL importer, and sample services run in one native app. External HTTP requests use `curl` on your system.
 
-| Download ZIP | Launch after extracting all files |
+| Platform | Install |
 | --- | --- |
-| [**Windows x64**](https://github.com/Hubert-Rybak/wcf-courier/releases/latest/download/Courier-windows-x64.zip) · Windows 10 or 11 | Double-click `Start Courier.cmd` |
-| [**Linux x64**](https://github.com/Hubert-Rybak/wcf-courier/releases/latest/download/Courier-linux-x64.zip) · glibc 2.34+ | Run `./start.sh` in the `Courier` folder |
-| [**macOS 15+**](https://github.com/Hubert-Rybak/wcf-courier/releases/latest/download/Courier-macos-universal.zip) · Apple silicon or Intel | Double-click `Start Courier.command` |
+| [**Windows x64 installer**](https://github.com/Hubert-Rybak/wcf-courier/releases/latest/download/Courier-Setup-x64.exe) | Run `Courier-Setup-x64.exe` and open **Courier** from Start. Installs for your Windows account. |
+| [**Linux x64 ZIP**](https://github.com/Hubert-Rybak/wcf-courier/releases/latest/download/Courier-linux-x64.zip) | Extract the whole archive and run `./courier` inside the `Courier` folder. Keep `libwgpu_native.so` beside the executable. |
+| [**macOS 15+**](https://github.com/Hubert-Rybak/wcf-courier/releases/latest) | Look for `Courier-macos-universal.zip` in the release assets. Extract it and drag `Courier.app` to Applications. The universal build targets Apple silicon and Intel. |
 
-Open **[localhost:3000](http://localhost:3000)** and keep the terminal open. Press <kbd>Ctrl</kbd> + <kbd>C</kbd> in the terminal to stop Courier. External requests use `curl` from your `PATH` (8.4 or newer recommended).
+[Release notes and checksums](https://github.com/Hubert-Rybak/wcf-courier/releases/latest) · [Build from source](CONTRIBUTING.md#build-from-source)
 
-[Release notes](https://github.com/Hubert-Rybak/wcf-courier/releases/latest) · [SHA-256 checksums](https://github.com/Hubert-Rybak/wcf-courier/releases/latest/download/SHA256SUMS.txt)
+### Windows updates
+
+Courier checks GitHub Releases on startup. When a newer stable release is available, you can approve the download and continue working. After you close Courier, the updater verifies the installer size and SHA-256 digest against GitHub's release record and installs the update.
+
+Use **Start → Courier → Check for updates** to check manually or **Automatic updates** to turn startup checks on or off.
 
 <details>
-<summary><strong>Verify a download or troubleshoot startup</strong></summary>
+<summary><strong>System requirements and download verification</strong></summary>
 
-Compare the hash of your ZIP with the matching line in `SHA256SUMS.txt`. Run the command for your platform in the download folder.
+- **Windows 10 or 11** requires .NET Framework 4.8 or later for the small update launcher. The installer is unsigned, so SmartScreen may show a warning. If Windows reports a missing `VCRUNTIME140.dll`, install Microsoft's [x64 Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe).
+- **Linux** requires an X11 or Wayland desktop with Vulkan support. The release build runs on Ubuntu 24.04 with Mesa. Use `ldd ./courier` to identify missing shared libraries.
+- **macOS** packages use an ad hoc signature and have no Apple notarization. Gatekeeper may block the first launch.
+
+Compare the SHA-256 hash of your download with the digest beside the matching GitHub release asset.
 
 | Platform | Command |
 | --- | --- |
-| Windows (PowerShell) | `Get-FileHash .\Courier-windows-x64.zip -Algorithm SHA256` |
+| Windows (PowerShell) | `Get-FileHash .\Courier-Setup-x64.exe -Algorithm SHA256` |
 | Linux | `sha256sum Courier-linux-x64.zip` |
 | macOS | `shasum -a 256 Courier-macos-universal.zip` |
-
-- **Windows** may flag the unsigned executable. If `VCRUNTIME140.dll` is missing, install the [Microsoft Visual C++ x64 Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe).
-- **macOS** may block the first launch. The universal binary has an ad hoc signature and no Apple notarization. Both architectures are checked during the build. The 1.0.0 package hasn't been tested on a Mac.
-- **Port 3000 in use?** Set `COURIER_PORT` before starting Courier and open the address it prints. On Linux or macOS, run `COURIER_PORT=3100 ./courier` from the extracted folder.
 
 </details>
 
 ## Try a request offline
 
-Courier includes nine operations across three sample services. On first launch, **CustomerService → GetCustomer** shows a reply for Alex Morgan.
+Start with **CustomerService → GetCustomer**. The first launch shows the sample request and its response for Alex Morgan. Nine operations across three services are available offline.
 
 1. In **Body**, change `<customerId>1042</customerId>` to `<customerId>1043</customerId>` and click **Send**. The response is `200 OK` with the name **Jordan Lee**.
-2. Change the ID to `0` and send again. Courier keeps the `500 Internal Server Error` response and shows the SOAP fault `customerId must be a positive integer.`
-3. Open **History** to revisit either exchange. Switch between **Pretty**, **Raw**, and **Headers** to inspect the XML and HTTP details.
+2. Change the ID to `0` and send again. The service returns HTTP 500 and the SOAP fault `customerId must be a positive integer.`
+3. Choose **History** to revisit either exchange. If you have unsaved edits, save them or repeat your selection to discard them.
 
-[Download the demo video](https://github.com/Hubert-Rybak/wcf-courier/raw/refs/heads/master/docs/film.mp4) · [View the mobile layout](docs/Courier-mobile.png)
+<p align="center">
+  <a href="https://github.com/Hubert-Rybak/wcf-courier/blob/master/docs/film.mp4"><img src="docs/film.jpg" width="610" alt="Watch the 24-second native Courier walkthrough"></a><br>
+  <a href="https://github.com/Hubert-Rybak/wcf-courier/raw/refs/heads/master/docs/film.mp4">Download the demo video (MP4)</a>
+</p>
 
 ## Import a WSDL
 
-Choose **Import WSDL → URL**. Enter your service address or try this local example.
+Choose **Import WSDL → URL** and enter a service address. Courier appends `?wsdl` to a bare `.svc` URL. You can try the built-in example by clicking its address in the dialog.
 
 ```text
-http://localhost:3000/CustomerService.svc?wsdl
+http://courier.localhost/CustomerService.svc?wsdl
 ```
 
 Click **Import** and select an operation in **Collections**. Courier fills in the endpoint, SOAP version, action, and request envelope. Review the generated values before sending, especially for operations that change data.
 
-- **Working with files?** Select the WSDL and its XSDs together under **Files**, or use **Paste XML** for a self-contained document. Neither option fetches linked schemas.
-- **Missing a schema?** Courier appends `?wsdl` to a bare `.svc` URL. Try `?singleWsdl` if your WCF service publishes its schemas on another host.
-- **Already have an envelope?** Click **+**, choose the SOAP version, and enter the action URI without quotes. Courier sets `SOAPAction` for SOAP 1.1 and the `action` parameter of `Content-Type` for SOAP 1.2.
+- **Local metadata** — Enter one full WSDL or XSD path per line under **Files**. Use **Paste XML** for a self-contained document. Both options work offline.
+- **Linked schemas** — URL imports follow links on the original scheme, host, and port. Try `?singleWsdl` if WCF publishes schemas on another host.
+- **Existing envelope** — Click **New request**, select the SOAP version, and enter the action URI without quotes. Courier sets `SOAPAction` for SOAP 1.1 and the `action` parameter of `Content-Type` for SOAP 1.2.
 
 ## Working with requests
 
-Click **Format** to indent XML. Fold nested elements in the gutter or turn on line wrapping in the toolbar. Drag the divider to give a large response more space. Each response includes the HTTP status, elapsed time, and body size. You can copy or download the current view.
+Use **Format XML** to indent a request. Switch the reply between **Pretty**, **Raw**, and **Headers**. **Full** expands the response, and **Copy** or **Export** takes the current view. For long lines, hold Shift while scrolling. The status bar controls indentation and timeout.
 
-**Save** keeps a request in a collection for later use. **History** keeps up to 50 recent exchanges until you reload the page.
+**Save** stores requests in local collections. Change the request or collection name to save a copy. **History** keeps up to 50 recent exchanges in memory for the current session.
 
 <details>
 <summary><strong>Keyboard shortcuts</strong></summary>
 
 | Action | Windows and Linux | macOS |
 | --- | --- | --- |
-| Send | <kbd>Ctrl</kbd> + <kbd>Enter</kbd> | <kbd>⌘</kbd> + <kbd>Enter</kbd> |
-| Save to a collection | <kbd>Ctrl</kbd> + <kbd>S</kbd> | <kbd>⌘</kbd> + <kbd>S</kbd> |
-| Format XML | <kbd>Alt</kbd> + <kbd>Shift</kbd> + <kbd>F</kbd> | <kbd>⌥</kbd> + <kbd>Shift</kbd> + <kbd>F</kbd> |
-| New request | <kbd>Alt</kbd> + <kbd>N</kbd> | <kbd>⌥</kbd> + <kbd>N</kbd> |
-| Search requests | <kbd>/</kbd> | <kbd>/</kbd> |
-| Find in editor | <kbd>Ctrl</kbd> + <kbd>F</kbd> | <kbd>⌘</kbd> + <kbd>F</kbd> |
+| Send | Ctrl + Enter | ⌘ + Enter |
+| Save to a collection | Ctrl + S | ⌘ + S |
+| Import WSDL | Ctrl + I | ⌘ + I |
+| Format XML | Alt + Shift + F | ⌥ + Shift + F |
+| New request | Ctrl + N | ⌘ + N |
+| Search collections or history | Ctrl + F | ⌘ + F |
 
 </details>
 
 ### Credentials and storage
 
-Set HTTP Basic or Bearer credentials under **Auth** and custom HTTP headers under **Headers**. Send credentials over HTTPS. Courier listens on IPv4 loopback by default. Keep the server private because it can reach services available to your computer.
+Set HTTP Basic or Bearer credentials under **Auth** and custom HTTP headers under **Headers**. Use HTTPS for credentials. Collections live in `%LOCALAPPDATA%\.courier.json` on Windows and `~/.courier.json` on Linux and macOS. Collections from 1.0 browser storage stay in that browser profile.
 
 > [!IMPORTANT]
-> Collections live in your browser's local storage. Courier excludes **Auth** values and common credential headers from saved requests and history. Secrets in URLs, XML bodies, and other custom headers can still be saved.
+> Courier excludes **Auth** fields and common credential headers when saving requests. URLs, XML, and other custom headers are saved as plain text. Review them for secrets before saving or sharing.
 
 ## Compatibility
 
-Courier supports **SOAP 1.1 and 1.2 over HTTP and HTTPS**. It has been tested with WCF `BasicHttpBinding` and a text-encoded SOAP 1.2 `CustomBinding` on Mono 6.12.
+Courier supports **SOAP 1.1 and 1.2 over HTTP and HTTPS**. The native app has been tested with WCF `BasicHttpBinding` and a text-encoded SOAP 1.2 `CustomBinding` on Mono 6.12.
 
 | Area | Behavior |
 | --- | --- |
 | WSDL 1.1 | Uses the first HTTP(S) SOAP port and generates examples for common document/literal contracts. Repeated elements get one example. Choices use the first branch. |
-| Metadata | URL imports use unauthenticated GET requests and follow same-origin schema links, up to 32 documents and 16 MiB total. |
-| Transport | One request at a time. The timeout defaults to 30 seconds and can be set to 1–120 seconds in **Settings**. Redirects are displayed without following them. |
+| Metadata | URL imports use unauthenticated GET requests, up to 32 documents and 16 MiB total. |
+| Transport | One request at a time. Choose 10, 30, 60 or 120 seconds for the timeout. Redirects are displayed without following them. |
 | Responses | Up to 8 MiB of UTF-8 text, including HTTP error bodies. |
 
-You can edit SOAP headers directly in the envelope. Courier doesn't generate WS-Addressing or WS-Security headers. Windows integrated authentication, MTOM, binary encoding, and `net.tcp` are unsupported.
+Edit SOAP headers directly in the envelope. Courier doesn't generate WS-Addressing or WS-Security headers. Windows integrated authentication, MTOM, binary encoding, and `net.tcp` are unsupported.
 
 ## Contributing
 
 Found a contract that imports incorrectly? [Open an issue](https://github.com/Hubert-Rybak/wcf-courier/issues/new) with a minimal, anonymized WSDL or XML example and the result you expected.
 
-The [contribution guide](CONTRIBUTING.md) explains how the [Blood](https://blood-lang.org/) server and [CodeMirror](https://codemirror.net/) editor work together. Start with [building from source](CONTRIBUTING.md#build-from-source) or [running the tests](CONTRIBUTING.md#run-the-tests).
+The [contribution guide](CONTRIBUTING.md) covers the [Blood](https://blood-lang.org/) toolchain, native graphics dependencies, [tests](CONTRIBUTING.md#run-the-tests), and release builds.
