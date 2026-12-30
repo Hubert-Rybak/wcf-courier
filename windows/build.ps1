@@ -59,13 +59,29 @@ try {
             if ((Get-ItemProperty $prefs).AutomaticUpdates -ne 1) { throw 'Automatic checks disabled by default.' }
             Set-ItemProperty $prefs -Name AutomaticUpdates -Value 0
 
-            # Launch an isolated copy using a test child so no GPU or network is required.
-            $probe = (New-Item -ItemType Directory -Path "$work\Launch test").FullName
-            Copy-Item "$app\Courier.exe" $probe
-            Copy-Item "$work\Tests.exe" "$probe\courier-native.exe"
-            $run = Start-Process "$probe\Courier.exe" -WorkingDirectory $work -PassThru -Wait
-            for ($i = 0; $i -lt 50 -and !(Test-Path "$probe\started.txt"); $i++) { Start-Sleep -Milliseconds 100 }
-            if ($run.ExitCode -ne 0 -or !(Test-Path "$probe\started.txt")) { throw 'Native app launch failed.' }
+            # Open the installed BloodUI app using Direct3D software rendering.
+            $env:BLOOD_UI_FORCE_WARP = '1'
+            $run = Start-Process "$app\Courier.exe" -WorkingDirectory $app -PassThru
+            if (!$run.WaitForExit(10000) -or $run.ExitCode -ne 0) { throw 'Launcher failed.' }
+            $native = $null
+            for ($i = 0; $i -lt 100; $i++) {
+                $native = Get-Process -Name 'courier-native' -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Path -eq "$app\courier-native.exe" } | Select-Object -First 1
+                if ($native -and $native.MainWindowHandle -ne 0 -and $native.MainWindowTitle -eq 'Courier') { break }
+                Start-Sleep -Milliseconds 200
+            }
+            if (!$native -or $native.MainWindowTitle -ne 'Courier') { throw 'No Courier window appeared.' }
+            Start-Sleep -Seconds 2
+            $native.Refresh()
+            if ($native.HasExited -or !$native.Responding) { throw 'The Courier window stopped responding.' }
+            Write-Host "Verified native window $($native.MainWindowTitle) running as $($native.Path)."
+            # Retain the process handle so ExitCode remains available after the window closes.
+            $null = $native.Handle
+            $close = $native.CloseMainWindow()
+            $done = $native.WaitForExit(10000)
+            if (!$close -or !$done -or $native.ExitCode -ne 0) {
+                throw 'The native app did not close normally.'
+            }
 
             Invoke-Setup $setup $options
             if ((Get-ItemProperty $prefs).AutomaticUpdates -ne 0) { throw 'Upgrade reset the update preference.' }

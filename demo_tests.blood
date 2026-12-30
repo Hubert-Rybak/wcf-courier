@@ -58,7 +58,7 @@ test "demo WSDL exposes all sample operations and escapes the address" {
 
 test "importing demo WSDL creates working requests with defaults" {
     for service in demo_services() {
-        let endpoint = "http://localhost:3000/demo/${service.name}.svc"
+        let endpoint = "$DESKTOP_SAMPLES/${service.name}.svc"
         let found = discover([demo_wsdl(service.name, endpoint)])
         assert found.error.is_empty()
         assert found.endpoint == endpoint

@@ -31,11 +31,6 @@ internal static class Tests
 
     public static void Main()
     {
-        if (AppDomain.CurrentDomain.FriendlyName == "courier-native.exe")
-        {
-            File.WriteAllText("started.txt", Environment.CurrentDirectory);
-            return;
-        }
         var info = Launcher.StartInfo();
         Assert(!info.UseShellExecute && info.CreateNoWindow);
         Assert(info.FileName == Path.Combine(info.WorkingDirectory, "courier-native.exe"));
