@@ -33,9 +33,9 @@ Courier opens directly in a [BloodUI](https://blood-ui.com/) window. The editor,
 | --- | --- |
 | [**Windows x64 installer**](https://github.com/Hubert-Rybak/wcf-courier/releases/latest/download/Courier-Setup-x64.exe) | Run `Courier-Setup-x64.exe` and open **Courier** from Start. Installs for your Windows account. |
 | [**Linux x64 ZIP**](https://github.com/Hubert-Rybak/wcf-courier/releases/latest/download/Courier-linux-x64.zip) | Extract the whole archive and run `./courier` inside the `Courier` folder. Keep `libwgpu_native.so` beside the executable. |
-| [**macOS 15+**](https://github.com/Hubert-Rybak/wcf-courier/releases/latest) | Look for `Courier-macos-universal.zip` in the release assets. Extract it and drag `Courier.app` to Applications. The universal build targets Apple silicon and Intel. |
+| [**macOS 15+ universal ZIP**](https://github.com/Hubert-Rybak/wcf-courier/releases/latest/download/Courier-macos-universal.zip) | Extract the archive and drag `Courier.app` to Applications. Supports Apple silicon and Intel. |
 
-[Release notes and checksums](https://github.com/Hubert-Rybak/wcf-courier/releases/latest) · [Build from source](CONTRIBUTING.md#build-from-source)
+[Release notes](https://github.com/Hubert-Rybak/wcf-courier/releases/latest) · [SHA-256 checksums](https://github.com/Hubert-Rybak/wcf-courier/releases/latest/download/SHA256SUMS.txt) · [Build from source](CONTRIBUTING.md#build-from-source)
 
 ### Windows updates
 
