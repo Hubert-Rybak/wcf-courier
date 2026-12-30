@@ -33,11 +33,6 @@ jobs:
             sdk: windows-x86_64.zip
             sha256: 5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914
             asset: Courier-Setup-x64.exe
-          - platform: macos-universal
-            os: macos-15
-            sdk: macos-arm64.tar.gz
-            sha256: d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566
-            asset: Courier-macos-universal.zip
     steps:
       - if: runner.os == 'Windows'
         run: git config --global core.autocrlf false
@@ -129,15 +124,6 @@ jobs:
           if ($env:GITHUB_REF_TYPE -eq 'tag') { $version = $env:GITHUB_REF_NAME -replace '^v', '' }
           ./windows/build.ps1 -Version $version -SourceDir dist/Courier -OutputDir dist
 
-      - name: Build and test the universal macOS application
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          blood --frozen test --engine native
-          tools/build-macos.sh
-          node tests/desktop-core.mjs ./courier
-          tools/package-macos.sh "$RUNNER_TEMP/blood"
-
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-${{ matrix.platform }}
@@ -157,10 +143,65 @@ jobs:
         shell: bash
         run: gh release upload "$TAG" "dist/$ASSET" --clobber
 
+      # The Blood compiler ships for Apple silicon only on macOS. Produce
+      # both architectures on Linux, and use Xcode on an Intel Mac to link them.
+      - name: Compile the Blood objects for macOS
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          tools/macos-ir.sh emit "$RUNNER_TEMP/mac-ir"
+          cp "$RUNNER_TEMP"/blood/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$RUNNER_TEMP/mac-ir/"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Linux'
+        with:
+          name: mac-ir
+          path: ${{ runner.temp }}/mac-ir
+          if-no-files-found: error
+          retention-days: 2
+
+  macos:
+    name: Build and test macos-universal
+    needs: build
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mac-ir
+          path: ${{ runner.temp }}/mac-ir
+      - name: Compile native hosts with Xcode and verify both slices
+        run: |
+          tools/macos-ir.sh link "$RUNNER_TEMP/mac-ir"
+          node tests/desktop-core.mjs ./courier
+          tools/package-macos.sh "$RUNNER_TEMP/mac-ir"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-macos-universal
+          path: dist/Courier-macos-universal.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: Attach the tested download to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" dist/Courier-macos-universal.zip --clobber
+
   checksums:
     name: Attach release checksums
     if: github.event_name == 'release'
-    needs: build
+    needs: [build, macos]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
