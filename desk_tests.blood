@@ -1,0 +1,150 @@
+namespace courier
+
+test "desk imports a local WSDL and saves edits without duplicating an operation" {
+    provide { std.sys.MemFs(), std.sys.SystemProcess, std.sys.Clock.Live } {
+        let endpoint = "$DESKTOP_SAMPLES/CustomerService.svc"
+        std.sys.write_text("customers.wsdl", demo_wsdl("CustomerService", endpoint))?
+        let s = Desk.new("library.json", [])
+        s.act(.Import)
+        s.act(.Source(1))
+        s.set(SOURCE, "customers.wsdl")
+        s.act(.Accept)
+        let .Some(.Contract(spec)) = std.mem.replace(mut s.queued, .None) else { fail std.Malformed { at: 0 } }
+        assert spec.url.is_empty() && spec.documents.len() == 1
+        s.finish(.Imported(metadata(spec)))
+        assert !s.error && s.page == .Request && s.selected == 0
+        assert s.group == "CustomerService" && s.name == "GetCustomer"
+        assert s.fields[ENDPOINT].text == endpoint
+        assert s.fields[SOURCE].text.is_empty()
+        assert load_library(s.path).len() == 4
+
+        s.set(BODY, s.fields[BODY].text.replace("1042", "1043"))
+        s.act(.Save)
+        s.act(.Accept)
+        let edited = load_library(s.path)
+        assert edited.len() == 4 && edited[0].body.contains("<customerId>1043</customerId>")
+        s.act(.Save)
+        s.set(LABEL, "  Lookup  ")
+        s.set(GROUP, "Regression")
+        s.act(.Accept)
+        let copied = load_library(s.path)
+        assert copied.len() == 5 && copied[4].name == "Lookup" && copied[4].group == "Regression"
+        s.act(.Remove)
+        s.act(.Accept)
+        assert s.selected == NONE && load_library(s.path).len() == 4
+    }
+}
+
+test "desk sends credentials once and reopens history without restoring secrets" {
+    provide { std.sys.MemFs(), std.sys.SystemProcess } {
+        let s = Desk.new("library.json", demo_library())
+        s.act(.Auth(1))
+        s.set(USERNAME, "someone")
+        s.set(SECRET, "basic-secret")
+        s.act(.Auth(2))
+        assert s.fields[SECRET].text.is_empty()
+        s.set(SECRET, "bearer-secret")
+        s.set(HEADERS, "X-Trace: 12:34\nX-API-Key: custom-secret")
+        s.act(.Submit)
+        let .Some(.Call(call)) = std.mem.replace(mut s.queued, .None) else { fail std.Malformed { at: 0 } }
+        assert call.headers.len() == 3 && call.headers[2].value == "Bearer bearer-secret"
+        s.finish(.Sent(send(call)))
+        assert s.history.len() == 1 && s.history[0].result.status == 200
+        assert s.history[0].call.headers == "X-Trace: 12:34"
+        s.act(.Save)
+        s.act(.Accept)
+        let saved = std.sys.Fs.read_text(s.path)?
+        assert !saved.contains("secret") && !saved.contains("someone")
+
+        s.act(.Recent)
+        s.act(.Choose(0))
+        assert s.auth == 0 && s.selected == NONE
+        assert s.fields[USERNAME].text.is_empty() && s.fields[SECRET].text.is_empty()
+        assert s.fields[HEADERS].text == "X-Trace: 12:34"
+        assert s.fields[OUTPUT].text.contains("Alex Morgan")
+        s.act(.ResponseTab(2))
+        assert s.fields[OUTPUT].text.contains("HTTP 200 OK")
+        s.act(.Clear)
+        assert s.history.is_empty() && s.calls.len() == 9
+    }
+}
+
+test "desk requires a repeated matching action before discarding an edited request" {
+    provide { std.sys.MemFs() } {
+        let s = Desk.new("library.json", demo_library())
+        s.act(.Version)
+        assert s.dirty && s.version == "1.2"
+        s.act(.Choose(1))
+        assert s.error && s.selected == 0 && s.discard == .Choose(1)
+        s.act(.New)
+        assert s.selected == 0 && s.discard == .New
+        s.act(.Choose(1))
+        assert s.dirty && s.selected == 0 && s.version == "1.2"
+        s.act(.Choose(1))
+        assert !s.dirty && !s.error && s.selected == 1 && s.name == "ListCustomers"
+        assert s.version == "1.1" && s.discard == .Idle
+        assert !std.sys.Fs.exists(s.path)?
+    }
+}
+
+test "desk preserves the library and input when import or save fails" {
+    provide { std.sys.MemFs() } {
+        let s = Desk.new("library.json", demo_library())
+        s.act(.Import)
+        s.act(.Source(1))
+        s.set(SOURCE, "missing.wsdl")
+        s.act(.Accept)
+        assert s.error && s.queued.is_none() && s.page == .Import
+        assert s.fields[SOURCE].text == "missing.wsdl"
+        s.finish(.Imported(Discovery { error: "Bad schema" }))
+        assert s.error && s.note == "Bad schema" && s.calls.len() == 9
+        s.act(.Cancel)
+        std.sys.write_text(s.path, "corrupt file")?
+        s.act(.Save)
+        s.set(LABEL, "Copy")
+        s.act(.Accept)
+        assert s.error && s.calls.len() == 10 && s.name == "Copy"
+        assert std.sys.Fs.read_text(s.path)? == "corrupt file"
+    }
+}
+
+test "desk rejects invalid requests and keeps transport errors visible in history" {
+    provide { std.sys.MemFs() } {
+        let s = Desk.new("library.json", [])
+        s.act(.Submit)
+        assert s.error && s.focus == ENDPOINT && s.queued.is_none()
+        s.set(ENDPOINT, "https://example.test/Service.svc")
+        s.set(HEADERS, "SOAPAction: duplicate")
+        s.act(.Submit)
+        assert s.error && s.queued.is_none() && s.history.is_empty()
+        s.set(HEADERS, "")
+        s.finish(.Sent(Reply { error: "Connection failed" }))
+        assert s.error && s.fields[OUTPUT].text == "Connection failed"
+        s.act(.New)
+        s.act(.Recent)
+        s.act(.Choose(0))
+        assert s.fields[OUTPUT].text == "Connection failed"
+    }
+}
+
+test "desk exports the selected response view and refuses to overwrite a file" {
+    provide { std.sys.MemFs() } {
+        let s = Desk.new("library.json", demo_library())
+        let raw = "<root><name>Łódź</name></root>"
+        s.finish(.Sent(Reply { status: 200, reason: "OK", body: raw.clone() }))
+        assert s.fields[OUTPUT].text == "<root>\n  <name>Łódź</name>\n</root>"
+        s.act(.ResponseTab(1))
+        s.act(.Export)
+        s.set(FILE_PATH, "response.xml")
+        s.act(.Accept)
+        assert !s.error && s.page == .Request && std.sys.Fs.read_text("response.xml")? == raw
+        s.act(.ResponseTab(2))
+        s.act(.Export)
+        s.set(FILE_PATH, "response.xml")
+        s.act(.Accept)
+        assert s.error && s.page == .Export && std.sys.Fs.read_text("response.xml")? == raw
+        s.set(FILE_PATH, "headers.txt")
+        s.act(.Accept)
+        assert !s.error && std.sys.Fs.read_text("headers.txt")? == "HTTP 200 OK"
+    }
+}

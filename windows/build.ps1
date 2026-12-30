@@ -21,8 +21,8 @@ function Invoke-Setup([string]$Program, [string]$Options) {
 
 try {
     $compile = @('/nologo', '/platform:x64', '/optimize+', '/r:System.Runtime.Serialization.dll',
-        '/r:System.Windows.Forms.dll', "$PSScriptRoot\Launcher.cs")
-    & $csc @compile /main:Tests "/out:$work\Tests.exe" "$PSScriptRoot\Tests.cs"
+        '/r:System.Windows.Forms.dll')
+    & $csc @compile /main:Tests "/out:$work\Tests.exe" "$PSScriptRoot\Launcher.cs" "$PSScriptRoot\Tests.cs"
     if ($LASTEXITCODE) { throw 'Could not compile the Windows tests.' }
     & "$work\Tests.exe"
     if ($LASTEXITCODE) { throw 'Updater tests failed.' }
@@ -36,7 +36,7 @@ try {
     finally { $stream.Dispose(); $bitmap.Dispose(); $image.Dispose() }
 
     '[assembly: System.Reflection.AssemblyVersion("' + $Version + '")]' | Set-Content -Encoding ascii "$work\Version.cs"
-    & $csc @compile /target:winexe "/out:$work\Courier.exe" "/win32icon:$work\Courier.ico" "$work\Version.cs"
+    & $csc @compile /target:winexe "/out:$work\Courier.exe" "/win32icon:$work\Courier.ico" "$PSScriptRoot\Launcher.cs" "$work\Version.cs"
     if ($LASTEXITCODE) { throw 'Could not compile the Windows launcher.' }
     & $iscc /Qp "/DVersion=$Version" "/DWork=$work" "/DAppFiles=$source" "/O$output" "$PSScriptRoot\Courier.iss"
     if ($LASTEXITCODE) { throw 'Inno Setup failed.' }
