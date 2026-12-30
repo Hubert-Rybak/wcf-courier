@@ -1,12 +1,19 @@
 #!/usr/bin/env bash
-# Cross-build both slices on Ubuntu. No Apple runtime files are bundled.
+# Blood UI compiles its AppKit and Metal hosts against the selected macOS SDK.
 set -euo pipefail
-mkdir -p "$RUNNER_TEMP/darwin"
-stub="$RUNNER_TEMP/darwin/libSystem.tbd"
-curl --retry 4 -fsSLo "$stub" https://raw.githubusercontent.com/ziglang/zig/0.14.1/lib/libc/darwin/libSystem.tbd
-echo "cdb2217019505764ef1c0ede11f4702e5cbc8900aae7759bd08aed08ba5e6b33  $stub" | sha256sum --check
-export BLOOD_CC="$PWD/tools/darwin-clang"
+cd "$(dirname "$0")/.."
+if [[ $(uname -s) != Darwin ]]; then
+    echo "Build on macOS with Xcode Command Line Tools 16.3 or newer." >&2
+    exit 1
+fi
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/courier-build.XXXXXXXX")
+trap 'rm -r "$work"' EXIT
+export BLOOD_CC=/usr/bin/clang MACOSX_DEPLOYMENT_TARGET=15.0
 unset BLOOD_CPU
-blood --frozen build --target macos-arm64 -o "$RUNNER_TEMP/courier-arm64"
-BLOOD_CPU=x86-64 blood --frozen build --target macos-x64 -o "$RUNNER_TEMP/courier-x64"
-llvm-lipo-18 -create "$RUNNER_TEMP/courier-arm64" "$RUNNER_TEMP/courier-x64" -output courier
+blood --frozen build --target macos-arm64 -o "$work/arm64"
+BLOOD_CPU=x86-64 blood --frozen build --target macos-x64 -o "$work/x86_64"
+xcrun lipo -create "$work/arm64" "$work/x86_64" -output courier
+codesign --force --sign - --timestamp=none courier
+xcrun lipo courier -verify_arch arm64 x86_64
+./courier --desktop samples | grep -F 'GetCustomer' >/dev/null

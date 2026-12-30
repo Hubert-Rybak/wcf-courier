@@ -1,0 +1,124 @@
+namespace courier
+
+@derive(std.Json)
+pub struct SavedCall {
+    name: str
+    group: str
+    endpoint: str
+    action: str
+    version: str
+    body: str
+    headers: str = ""
+}
+
+pub fn demo_library() -> Vec<SavedCall> {
+    let calls: Vec<SavedCall> = []
+    for service in demo_services() {
+        for op in service.operations {
+            calls.push(SavedCall {
+                name: op.name.clone()
+                group: service.name.clone()
+                endpoint: "$DESKTOP_SAMPLES/${service.name}.svc"
+                action: op.action.clone()
+                version: op.version.clone()
+                body: op.body.clone()
+            })
+        }
+    }
+    calls
+}
+
+pub fn library_path() -> str needs { std.sys.Env } {
+    let dir = std.sys.Env.var("LOCALAPPDATA") ?? std.sys.Env.var("HOME") ?? ""
+    let flavor = std.path.host_flavor()
+    if !std.path.OsPath.from_str(dir).is_absolute_in(flavor) { return "" }
+    std.path.join_in(flavor, dir, ".courier.json")
+}
+
+priv fn read_library(path: str) -> Option<Vec<SavedCall>> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, std.u64.MAX) ?? return .None
+    let calls = std.json.decode_bytes<Vec<SavedCall>>(bytes) ?? return .None
+    .Some(move calls)
+}
+
+pub fn load_library(path: str) -> Vec<SavedCall> needs { std.sys.Fs } {
+    if path.is_empty() { return demo_library() }
+    read_library(path) ?? demo_library()
+}
+
+pub fn save_library(path: str, calls: Vec<SavedCall>) -> bool needs { std.sys.Fs } {
+    if path.is_empty() { return false }
+    // Never replace an unreadable or damaged library with the sample fallback.
+    let exists = std.sys.Fs.exists(path) ?? return false
+    if exists && read_library(path).is_none() { return false }
+    let saved: Vec<SavedCall> = []
+    for call in calls { saved.push(sanitized(call)) }
+    // SystemFs writes a sibling temporary file and atomically renames it.
+    (try std.sys.write_text(path, std.json.encode(saved))).is_ok()
+}
+
+priv fn header_line(line: str, at: u64) -> Header fails { std.Malformed } {
+    let invalid = std.Malformed { at }
+    let split = line.find(":") ?? fail invalid
+    let name = line[0..split].trim()
+    let value = line[split + 1..line.len()].trim()
+    let key = std.text.ascii_lower_str(name)
+    if key == "soapaction" || key == "content-type" || name.starts_with("@") || !valid_request_header(name, value) {
+        fail invalid
+    }
+    Header { name, value }
+}
+
+// Auth fields never enter SavedCall. Also remove common secrets pasted as
+// custom HTTP headers before saving a collection or adding a history entry.
+pub fn sanitized(call: SavedCall) -> SavedCall {
+    let copy = call.clone()
+    copy.headers = ""
+    for line in call.headers.lines() {
+        let header = header_line(line, 0) ?? continue
+        let key = std.text.ascii_lower_str(header.name)
+        if key.contains("authorization") || key.contains("cookie") || key.contains("token") ||
+            key.contains("secret") || key.contains("key") || key.contains("password") ||
+            key.contains("credential") || key.contains("signature") || key == "x-auth" {
+            continue
+        }
+        if !copy.headers.is_empty() { copy.headers.push("\n") }
+        copy.headers.push("${header.name}: ${header.value}")
+    }
+    copy
+}
+
+pub fn request_headers(lines: str, auth: u64, username: str, secret: str) -> Vec<Header> fails { std.Malformed } {
+    let headers: Vec<Header> = []
+    let has_auth = auth != 0
+    let at: u64 = 0
+    for line in lines.split("\n") {
+        if !line.trim().is_empty() {
+            let header = header_line(line, at)?
+            if std.text.ascii_lower_str(header.name) == "authorization" {
+                if has_auth { fail std.Malformed { at } }
+                has_auth = true
+            }
+            headers.push(move header)
+        }
+        at += line.len() + 1
+    }
+    if auth == 0 { return headers }
+    let invalid = std.Malformed { at: lines.len() }
+    let value = match auth {
+        1 => {
+            if username.contains(":") { fail invalid }
+            let encoded = std.enc.base64_str("$username:$secret", .Standard)
+            "Basic $encoded"
+        }
+        2 => {
+            let token = secret.trim()
+            if token.is_empty() || token.contains(" ") || token.contains("\t") { fail invalid }
+            "Bearer $token"
+        }
+        _ => fail invalid
+    }
+    if !valid_request_header("Authorization", value) { fail invalid }
+    headers.push(Header { name: "Authorization", value })
+    headers
+}

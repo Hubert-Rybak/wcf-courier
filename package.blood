@@ -1,8 +1,13 @@
 Package {
     name: "courier"
-    version: "1.0.0"
+    version: "1.1.0"
     entry: "courier.main"
-    deps: [Dep { name: "xml", source: .Blood }, Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "bloodui", source: .Git { url: "https://github.com/Mail-0/BloodUI.git", rev: "abb49de135d6be92ccf26517632d251e147f651f" }, allow_ffi: true, caps: [.Scheduler, .Fs, .Process] }
+        Dep { name: "xml", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
         Grant { via: ["http", "tls"], caps: [.Fs] }

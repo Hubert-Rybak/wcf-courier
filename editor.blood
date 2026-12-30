@@ -1,0 +1,214 @@
+namespace courier
+
+// History stores only the changed bytes. The two stacks share a single limit.
+priv const EDITOR_HISTORY_BYTES: u64 = 8 * 1024 * 1024
+priv const EDITOR_HISTORY_LIMIT: u64 = 128
+
+priv struct Edit {
+    at: u64
+    removed: str
+    inserted: str
+    anchor: u64
+    caret: u64
+}
+
+pub struct Editor {
+    text: str = ""
+    anchor: u64 = 0
+    caret: u64 = 0
+    top: u64 = 0
+    left: u64 = 0
+    priv starts: Vec<u64> = [0]
+    priv page: u64 = 20
+    priv goal: Option<u64> = .None
+    priv undo: std.VecDeque<Edit> = std.VecDeque.new<Edit>()
+    priv undo_bytes: u64 = 0
+    priv redo: Vec<Edit> = []
+}
+
+priv fn editor_lines(text: str) -> Vec<u64> {
+    let offsets: Vec<u64> = [0]
+    let pos: u64 = 0
+    while pos < text.len() {
+        let lf = std.text.find_byte_in(text, pos, text.len(), '\n')
+        if lf == text.len() { break }
+        pos = lf + 1
+        offsets.push(pos)
+    }
+    offsets
+}
+
+pub fn Editor.new(move text: str) -> Editor {
+    let starts = editor_lines(text)
+    Editor { text: move text, starts: move starts }
+}
+
+pub fn Editor.rows(e: Editor) -> u64 { e.starts.len() }
+
+// The range excludes the newline. A trailing newline starts an empty final row.
+pub fn Editor.bounds(e: Editor, row: u64) -> (u64, u64) {
+    let r = std.num.min(row, e.rows() - 1)
+    let start = e.starts[r]
+    if r + 1 == e.rows() { return (start, e.text.len()) }
+    let end = e.starts[r + 1] - 1
+    if end > start && e.text.byte(end - 1) == '\r' { end -= 1 }
+    (start, end)
+}
+
+pub fn Editor.position(e: Editor, row: u64, col: u64) -> u64 {
+    let (at, end) = e.bounds(row)
+    if col >= end - at { return end }
+    // Long unformatted envelopes are often a single ASCII line. Check one
+    // extra byte so a combining mark at the requested offset cannot be split.
+    let limit = at + col + 1
+    if std.bytes.find_non_ascii(e.text, at, limit) == limit { return at + col }
+    let count: u64 = 0
+    while count < col && at < end {
+        at = std.text.next_grapheme(e.text, at)
+        count += 1
+    }
+    at
+}
+
+pub fn Editor.cursor(e: Editor) -> (u64, u64) {
+    let lo: u64 = 0
+    let hi = e.rows()
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2
+        if e.starts[mid] <= e.caret { lo = mid } else { hi = mid }
+    }
+    (lo, std.text.grapheme_count(e.text[e.starts[lo]..e.caret]))
+}
+
+priv fn Editor.seek(mut e: Editor, at: u64, extend: bool) {
+    e.caret = at
+    if !extend { e.anchor = at }
+    e.goal = .None
+}
+
+pub fn Editor.point(mut e: Editor, row: u64, col: u64, extend: bool) {
+    e.seek(e.position(row, col), extend)
+}
+
+pub fn Editor.selected(e: Editor) -> str {
+    let start = std.num.min(e.anchor, e.caret)
+    let end = std.num.max(e.anchor, e.caret)
+    e.text[start..end].clone()
+}
+
+priv fn Editor.splice(mut e: Editor, start: u64, end: u64, value: str) {
+    let out = std.text.Builder.with_capacity(e.text.len() - (end - start) + value.len())
+    out.push_str(e.text[..start])
+    out.push_str(value)
+    out.push_str(e.text[end..])
+    e.text = out.finish()
+    e.starts = editor_lines(e.text)
+    // Inserting before a combining mark may join text on both sides.
+    let at = start + value.len()
+    let snap = bloodui.snap_to_grapheme_boundary(e.text, at)
+    e.seek(if snap < at { bloodui.next_grapheme_boundary(e.text, snap) } else { at }, false)
+}
+
+priv fn Editor.change(mut e: Editor, start: u64, end: u64, value: str) {
+    if e.text[start..end] == value {
+        e.seek(end, false)
+        return
+    }
+    e.redo.clear()
+    let size = end - start + value.len()
+    if size > EDITOR_HISTORY_BYTES {
+        e.undo.clear()
+        e.undo_bytes = 0
+    } else {
+        while e.undo_bytes + size > EDITOR_HISTORY_BYTES || e.undo.len() >= EDITOR_HISTORY_LIMIT {
+            let .Some(oldest) = e.undo.pop_front() else { break }
+            e.undo_bytes -= oldest.removed.len() + oldest.inserted.len()
+        }
+        e.undo_bytes += size
+        e.undo.push_back(Edit {
+            at: start, removed: e.text[start..end].clone(), inserted: value.clone(),
+            anchor: e.anchor, caret: e.caret
+        })
+    }
+    e.splice(start, end, value)
+}
+
+pub fn Editor.replace(mut e: Editor, value: str) {
+    e.change(std.num.min(e.anchor, e.caret), std.num.max(e.anchor, e.caret), value)
+}
+
+priv fn Editor.history(mut e: Editor, redo: bool) {
+    if redo {
+        let edit = e.redo.pop() ?? return
+        e.splice(edit.at, edit.at + edit.removed.len(), edit.inserted)
+        e.undo_bytes += edit.removed.len() + edit.inserted.len()
+        e.undo.push_back(move edit)
+    } else {
+        let .Some(edit) = e.undo.pop_back() else { return }
+        e.undo_bytes -= edit.removed.len() + edit.inserted.len()
+        e.splice(edit.at, edit.at + edit.inserted.len(), edit.removed)
+        e.anchor = edit.anchor
+        e.caret = edit.caret
+        e.redo.push(move edit)
+    }
+}
+
+// Returns whether the key belongs to the editor. Text input and clipboard
+// commands are routed separately by the native window.
+pub fn Editor.key(mut e: Editor, key: str, shift: bool, ctrl: bool) -> bool {
+    let start = std.num.min(e.anchor, e.caret)
+    let end = std.num.max(e.anchor, e.caret)
+    match key {
+        "a" | "A" if ctrl => {
+            e.seek(0, false)
+            e.seek(e.text.len(), true)
+        }
+        "z" | "Z" if ctrl => e.history(shift)
+        "y" | "Y" if ctrl => e.history(true)
+        "delete" | "backspace" => {
+            if start != end { e.change(start, end, "") }
+            else if key == "delete" { e.change(start, bloodui.next_grapheme_boundary(e.text, end), "") }
+            else { e.change(bloodui.prev_grapheme_boundary(e.text, start), end, "") }
+        }
+        "left" => {
+            let target = if !shift && start != end { start } else { bloodui.prev_grapheme_boundary(e.text, e.caret) }
+            e.seek(target, shift)
+        }
+        "right" => {
+            let target = if !shift && start != end { end } else { bloodui.next_grapheme_boundary(e.text, e.caret) }
+            e.seek(target, shift)
+        }
+        "home" | "end" => {
+            let (row, _) = e.cursor()
+            let (first, last) = if ctrl { (0u64, e.text.len()) } else { e.bounds(row) }
+            e.seek(if key == "home" { first } else { last }, shift)
+        }
+        "up" | "down" | "pageup" | "pagedown" => {
+            let (row, col) = e.cursor()
+            let goal = e.goal ?? col
+            let step = if key == "up" || key == "down" { 1u64 } else { e.page }
+            let target = if key == "up" || key == "pageup" {
+                row - std.num.min(row, step)
+            } else {
+                row + std.num.min(e.rows() - row - 1, step)
+            }
+            e.point(target, goal, shift)
+            e.goal = .Some(goal)
+        }
+        _ => return false
+    }
+    true
+}
+
+priv fn editor_scroll(offset: u64, target: u64, visible: u64) -> u64 {
+    if target < offset { return target }
+    if target - offset >= visible { return target - visible + 1 }
+    offset
+}
+
+pub fn Editor.reveal(mut e: Editor, rows: u64, columns: u64) {
+    let (row, col) = e.cursor()
+    e.page = std.num.max(rows, 1)
+    e.top = editor_scroll(e.top, row, e.page)
+    e.left = editor_scroll(e.left, col, std.num.max(columns, 1))
+}

@@ -1,0 +1,201 @@
+namespace courier
+
+// BloodUI registry theme with Courier's paper-plane accent. Draw straight into
+// a native frame so only the visible XML rows generate text runs.
+pub fn palette(light: bool) -> Theme {
+    let t = if light { Theme.light() } else { Theme.dark() }
+    t.background = bloodui.rgb(if light { 0xFFFFFF } else { 0x15161A })
+    t.card = bloodui.rgb(if light { 0xF5F6F8 } else { 0x1E1F24 })
+    t.foreground = bloodui.rgb(if light { 0x23252B } else { 0xEDEDF1 })
+    t.muted_foreground = bloodui.rgb(if light { 0x555C68 } else { 0xA6A9B6 })
+    t.border = bloodui.rgb(if light { 0xDADCE2 } else { 0x35373F })
+    t.primary = bloodui.rgb(if light { 0xBF401C } else { 0xFF8052 })
+    t.accent = bloodui.rgb(if light { 0xFBE5DB } else { 0x3B2A25 })
+    t.secondary = bloodui.rgb(if light { 0xE5E8EE } else { 0x2B2D34 })
+    t
+}
+
+pub fn channel(c: f32) -> u8 { (c * 255.0 + 0.5).to_u8() }
+pub fn ink(c: bloodui.Rgba) -> ui.Color { ui.Color.srgb(channel(c.r), channel(c.g), channel(c.b), c.a) }
+
+@derive(Copy)
+pub struct Hit {
+    action: Action
+    r: ui.Rect
+    x: f32 = 0.0
+    y: f32 = 0.0
+    rows: u64 = 1
+    cols: u64 = 1
+}
+
+pub struct Canvas {
+    w: f32
+    h: f32
+    mx: f32
+    my: f32
+    frame: bloodui.NativeFrame = bloodui.NativeFrame {}
+    hits: Vec<Hit> = []
+    t: Theme
+}
+
+pub fn inside(r: ui.Rect, x: f32, y: f32) -> bool {
+    x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+}
+
+pub fn Canvas.rect(mut p: Canvas, x: f32, y: f32, w: f32, h: f32, fill: bloodui.Rgba, rounded: f32 = 0.0) {
+    if w <= 0.0 || h <= 0.0 { return }
+    let r = ui.Rect.new(x, y, w, h)
+    p.frame.quads.push(ui.engine.quad(r, r, ui.engine.QUAD_RECT, 0, rounded, 0.0, ink(fill), ui.Color.clear(), 0.0, 0.0, 0.0, 1.0))
+}
+
+pub fn Canvas.write(mut p: Canvas, value: str, x: f32, y: f32, w: f32, h: f32, color: bloodui.Rgba, size: f32 = 13.0, face: u8 = ui.FACE_REGULAR, align: u8 = 0) {
+    if value.is_empty() || w <= 0.0 { return }
+    // Keep single-line labels below the native engine's wrapping threshold.
+    let line_height = std.num.min(h,size*1.5)
+    let r = ui.Rect.new(x, y+(h-line_height)/2.0, w, line_height)
+    let offset = p.frame.text_bytes.len().to_u32()
+    for i in 0..value.len() { p.frame.text_bytes.push(value.byte(i)) }
+    p.frame.runs.push(ui.engine.text_run(r, r, offset, value.len().to_u32(), size, face, align,
+        channel(color.r), channel(color.g), channel(color.b), 255))
+}
+
+pub fn Canvas.plane(mut p: Canvas, x: f32, y: f32) {
+    p.frame.tris.push(ui.engine.tri_solid(x, y+11.0, x+28.0,y+1.0, x+9.0,y+16.0, ui.Color.from_rgb(0xFF8756,1.0),1.0,ui.engine.NO_CLIP,0))
+    p.frame.tris.push(ui.engine.tri_solid(x+9.0,y+16.0, x+28.0,y+1.0, x+12.0,y+26.0, ui.Color.from_rgb(0xDC502A,1.0),1.0,ui.engine.NO_CLIP,0))
+    p.frame.tris.push(ui.engine.tri_solid(x+12.0,y+18.0, x+28.0,y+1.0, x+22.0,y+24.0, ui.Color.from_rgb(0xFF6939,1.0),1.0,ui.engine.NO_CLIP,0))
+    p.frame.tris.push(ui.engine.tri_solid(x+12.0,y+18.0, x+17.0,y+21.0, x+12.0,y+26.0, ui.Color.from_rgb(0xFFAB78,1.0),1.0,ui.engine.NO_CLIP,0))
+}
+
+// Compact button variants from BloodUI's button registry adapted to the
+// native frame, with the same rectangle handling pointer and hover state.
+@derive(Copy, Eq)
+pub enum ButtonVariant { Default, Outline, Secondary, Ghost, Active, Destructive }
+
+pub fn Canvas.button(mut p: Canvas, a: Action, label: str, x: f32, y: f32, w: f32, kind: ButtonVariant = .Ghost, h: f32 = 32.0) {
+    let r = ui.Rect.new(x,y,w,h)
+    let hover = inside(r,p.mx,p.my)
+    p.hits.push(Hit { action: a, r })
+    let t = p.t.clone()
+    let fg = if hover { t.foreground } else { t.muted_foreground }
+    match kind {
+        .Default | .Destructive => {
+            let fill = if kind == .Destructive { t.destructive } else if hover { bloodui.rgb(0xFF8658) } else { bloodui.rgb(0xE95423) }
+            p.rect(x,y,w,h,fill,6.0)
+            fg = bloodui.rgb(0xFFFFFF)
+        }
+        .Outline => {
+            p.rect(x,y,w,h,t.border,6.0)
+            p.rect(x+1.0,y+1.0,w-2.0,h-2.0,if hover { t.secondary } else { t.card },5.0)
+            fg = t.foreground
+        }
+        .Secondary => { p.rect(x,y,w,h,t.secondary,5.0); fg = t.foreground }
+        .Active => { p.rect(x,y,w,h,t.accent,5.0); fg = t.primary }
+        .Ghost => if hover { p.rect(x,y,w,h,t.secondary,5.0) }
+    }
+    p.write(label,x,y,w,h,fg,13.0,ui.FACE_MEDIUM,1)
+}
+
+pub fn Canvas.tab(mut p: Canvas, a: Action, label: str, x: f32, y: f32, w: f32, on: bool) {
+    p.button(a,label,x,y,w,if on { .Active } else { .Ghost },28.0)
+}
+
+pub fn Canvas.code(mut p: Canvas, line: str, x: f32, y: f32, cell: f32, xml: bool) {
+    let muted = p.t.foreground
+    let dark = p.t.mode == .Dark
+    let tag = bloodui.rgb(if dark { 0x80C6FF } else { 0x07549E })
+    let attr = bloodui.rgb(if dark { 0xB2DD91 } else { 0x39701F })
+    let value = bloodui.rgb(if dark { 0xFFD098 } else { 0x94400A })
+    if !xml {
+        p.write(line,x,y,cell*line.len().to_f32()+2.0,20.0,muted,14.0,ui.FACE_MONO)
+        return
+    }
+    let at: u64 = 0
+    let in_tag = false
+    let quote: u8 = 0
+    let left = x
+    while at < line.len() {
+        let start = at
+        let b = line.byte(at)
+        if b == '<' { in_tag = true }
+        let color = if in_tag { tag } else { value }
+        if b == '"' || b == '\'' {
+            quote = b
+            at += 1
+            while at < line.len() && line.byte(at) != quote { at += 1 }
+            if at < line.len() { at += 1 }
+            color = attr
+        } else if b == '>' {
+            color = muted
+            in_tag = false
+            at += 1
+        } else {
+            at += 1
+            while at < line.len() {
+                let t = line.byte(at)
+                if t == '<' || t == '>' || t == '"' || t == '\'' { break }
+                at += 1
+            }
+        }
+        let text = line[start..at]
+        let width = std.text.grapheme_count(text).to_f32()*cell
+        p.write(text,left,y,width+1.0,20.0,color,14.0,ui.FACE_MONO)
+        left += width
+    }
+}
+
+pub fn multiline(s: Desk, id: u64) -> bool {
+    id == BODY || id == HEADERS || id == OUTPUT || (id == SOURCE && s.source_tab != 0)
+}
+
+pub fn Canvas.field(mut p: Canvas, s: Desk, id: u64, x: f32, y: f32, w: f32, h: f32, hint: str) {
+    let t = p.t.clone()
+    let multi = multiline(s,id)
+    let active = s.focus == id
+    let left = x + if multi { 56.0 } else { 11.0 }
+    let top = y + if multi { 8.0 } else { (h-20.0)/2.0 }
+    let rows = if multi { std.num.max(1.0,(h-12.0)/20.0).to_u64() } else { 1u64 }
+    let cols = std.num.max(1.0,(w-(left-x)-10.0)/s.cell).to_u64()
+    let hit = Hit { action: .Focus(id), r: ui.Rect.new(x,y,w,h), x: left, y: top, rows, cols }
+    p.hits.push(hit)
+    let doc = s.fields[id]
+    if multi {
+        p.rect(x,y,w,h,t.background)
+        p.rect(x+44.0,y+6.0,1.0,h-12.0,t.border)
+    } else {
+        p.rect(x,y,w,h,if active { t.primary } else { t.border },6.0)
+        p.rect(x+1.0,y+1.0,w-2.0,h-2.0,t.background,5.0)
+    }
+    if doc.text.is_empty() { p.write(hint,left,top,w-(left-x)-8.0,20.0,t.muted_foreground) }
+    let last = std.num.min(doc.rows(),doc.top+rows)
+    let begin = std.num.min(doc.caret,doc.anchor)
+    let end = std.num.max(doc.caret,doc.anchor)
+    for row in doc.top..last {
+        let py = top + (row-doc.top).to_f32()*20.0
+        let i = doc.position(row,doc.left)
+        let j = doc.position(row,doc.left+cols)
+        if multi { p.write("${row+1}",x+2.0,py,33.0,20.0,t.muted_foreground,12.0,ui.FACE_MONO,2) }
+        if active && begin < j && end > i {
+            let lo = std.num.max(begin,i)
+            let hi = std.num.min(end,j)
+            let first = std.text.grapheme_count(doc.text[i..lo]).to_f32()*s.cell
+            let width = std.text.grapheme_count(doc.text[lo..hi]).to_f32()*s.cell
+            p.rect(left+first,py,width,20.0, bloodui.rgb(if s.light { 0xB6D7FF } else { 0x324C70 }))
+        }
+        if active && doc.caret >= i && doc.caret <= j && begin == end {
+            let caret = std.text.grapheme_count(doc.text[i..doc.caret]).to_f32()*s.cell
+            p.rect(left+caret,py+1.0,1.5,18.0,t.primary)
+        }
+        if id == SECRET {
+            let mask = ""
+            for _i in 0..std.text.grapheme_count(doc.text[i..j]) { mask.push("*") }
+            p.code(mask,left,py,s.cell,false)
+        } else {
+            p.code(doc.text[i..j],left,py,s.cell,id == BODY || (id == OUTPUT && s.response_tab != 2) || (id == SOURCE && s.source_tab == 2))
+        }
+    }
+    if multi && doc.rows() > rows {
+        let height = std.num.max(18.0,(h-8.0)*rows.to_f32()/doc.rows().to_f32())
+        let fy = (h-8.0-height)*doc.top.to_f32()/(doc.rows()-rows).to_f32()
+        p.rect(x+w-6.0,y+4.0+fy,4.0,height,t.border,2.0)
+    }
+}

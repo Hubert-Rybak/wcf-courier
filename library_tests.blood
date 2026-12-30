@@ -1,0 +1,75 @@
+namespace courier
+
+test "native sample requests have the correct service and SOAP action" {
+    let calls = demo_library()
+    assert calls.len() == 9
+    assert calls[0].name == "GetCustomer"
+    assert calls[0].group == "CustomerService"
+    assert calls[0].body.contains("<customerId>1042</customerId>")
+    for call in calls {
+        assert call.endpoint == "$DESKTOP_SAMPLES/${call.group}.svc"
+        assert call.action.ends_with("/${call.name}")
+        assert demo(call.group, call.body, call.version).status == 200
+    }
+}
+
+test "HTTP headers preserve colon values and add Basic or Bearer credentials" {
+    let basic = request_headers("X-Trace: team:42\r\n\r\n X-Name: Example\n", 1, "żółć", "p:äss")?
+    assert basic.len() == 3
+    assert basic[0].name == "X-Trace" && basic[0].value == "team:42"
+    assert basic[1].name == "X-Name" && basic[1].value == "Example"
+    assert basic[2].name == "Authorization"
+    assert basic[2].value == "Basic xbzDs8WCxIc6cDrDpHNz"
+    assert request_headers("", 1, "a", "bc")?[0].value == "Basic YTpiYw=="
+    assert request_headers("", 2, "", " token-123 ")?.get(0)?.value == "Bearer token-123"
+    assert request_headers("Authorization: Custom abc", 0, "", "")?[0].value == "Custom abc"
+    assert request_headers("", 0, "ignored", "ignored")?.is_empty()
+}
+
+test "invalid headers and competing authentication are rejected" {
+    for line in ["Missing colon", "Bad Name: bad", "Host: bad", "Content-Length: 4",
+        "transfer-encoding: chunked", "SOAPAction: bad", "content-TYPE: other",
+        "X-Name: hello\rInjected: here", "Authorization: one\nauthorization: two"] {
+        assert (try request_headers(line, 0, "", "")).is_err()
+    }
+    assert (try request_headers("aUthorization: custom", 2, "", "token")).is_err()
+    assert (try request_headers("", 1, "a:b", "secret")).is_err()
+    assert (try request_headers("", 2, "", "")).is_err()
+    assert (try request_headers("", 2, "", "token\nX-Invalid: bad")).is_err()
+    assert (try request_headers("", 3, "", "")).is_err()
+}
+
+test "saved requests and history omit common credential headers" {
+    let call = demo_library()[0].clone()
+    call.headers = "X-Trace: 12:45\nAuthorization: private\nX-Api-Key: private\nCookie: private\n"
+    call.headers.push("X-Secret: private\nX-Auth-Token: private\nProxy-Authorization: private\nx-password: private")
+    let safe = sanitized(call)
+    assert safe.headers == "X-Trace: 12:45"
+    assert call.headers.contains("private")
+    provide { std.sys.MemFs() } {
+        let path = ".courier.json"
+        assert load_library(path).len() == 9
+        assert save_library(path, [call.clone()])
+        assert !std.sys.Fs.read_text(path)?.contains("private")
+        let loaded = load_library(path)
+        assert loaded.len() == 1
+        assert loaded[0].headers == safe.headers
+        assert loaded[0].body == call.body
+        assert save_library(path, [])
+        assert load_library(path).is_empty()
+    }
+}
+
+test "unreadable or malformed libraries cannot be replaced by fallback samples" {
+    provide { std.sys.MemFs() } {
+        let path = ".courier.json"
+        for text in ["", "[", "{}", "[{}]", "null"] {
+            std.sys.write_text(path, text)?
+            assert load_library(path).len() == 9
+            assert !save_library(path, [])
+            assert std.sys.Fs.read_text(path)? == text
+        }
+        assert !save_library("", [])
+        assert !save_library("missing/file.json", [])
+    }
+}

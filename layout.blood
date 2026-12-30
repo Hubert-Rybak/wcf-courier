@@ -1,0 +1,208 @@
+namespace courier
+
+pub fn Canvas.sidebar(mut p: Canvas, s: Desk, width: f32) {
+    let t = p.t.clone()
+    p.rect(0.0,56.0,width,p.h-56.0,t.card)
+    p.rect(width-1.0,56.0,1.0,p.h-56.0,t.border)
+    p.tab(.Collection,"Collections",12.0,67.0,104.0,!s.recent)
+    p.tab(.Recent,"History",121.0,67.0,77.0,s.recent)
+    p.button(.New,"+",width-43.0,67.0,30.0,.Outline,28.0)
+    p.field(s,FILTER,13.0,108.0,width-27.0,34.0,"Search requests")
+    let query = std.text.ascii_lower_str(s.fields[FILTER].text.trim())
+    let group = ""
+    let top: f32 = 159.0
+    let matches: u64 = 0
+    let total = if s.recent { s.history.len() } else { s.calls.len() }
+    for i in 0..total {
+        if top + 60.0 > p.h - 70.0 { break }
+        let name = if s.recent { s.history[i].call.name.clone() } else { s.calls[i].name.clone() }
+        let section = if s.recent { "This session" } else { s.calls[i].group.clone() }
+        if !query.is_empty() && !std.text.ascii_lower_str("$section $name").contains(query) { continue }
+        matches += 1
+        if matches <= s.list_top { continue }
+        if group != section {
+            group = section.clone()
+            if top > 159.0 { top += 9.0 }
+            p.rect(18.0,top+8.0,9.0,5.0,t.primary,1.5)
+            p.rect(18.0,top+10.0,15.0,10.0,t.primary,2.0)
+            p.rect(19.0,top+11.0,13.0,8.0,t.card,1.0)
+            p.write(section,42.0,top,width-50.0,29.0,t.foreground,13.0,ui.FACE_SEMIBOLD)
+            top += 31.0
+        }
+        let r = ui.Rect.new(9.0,top,width-19.0,31.0)
+        let active = !s.recent && s.selected == i
+        if active || inside(r,p.mx,p.my) {
+            p.rect(r.x,r.y,r.w,r.h,if active { t.accent } else { t.secondary },5.0)
+        }
+        p.hits.push(Hit { action: .Choose(i), r })
+        let prefix = if s.recent { "${s.history[i].result.status}" } else { "</>" }
+        p.write(prefix,31.0,top,29.0,31.0,t.primary,12.0,ui.FACE_MONO)
+        p.write(name,64.0,top,width-80.0,31.0,if active { t.primary } else { t.muted_foreground },13.0,ui.FACE_MEDIUM)
+        top += 33.0
+    }
+    if matches == 0 { p.write("No requests here",19.0,top,width-30.0,30.0,t.muted_foreground) }
+    if s.recent {
+        p.button(.Clear,"Clear history",13.0,p.h-72.0,width-26.0)
+    } else {
+        p.button(.New,"+    New request",13.0,p.h-72.0,width-26.0,.Outline)
+    }
+}
+
+pub fn Canvas.request(mut p: Canvas, s: Desk, x: f32, w: f32, split: f32) {
+    let t = p.t.clone()
+    let left = x + 17.0
+    let right = x+w-17.0
+    p.button(.Version,"SOAP ${s.version}",left,73.0,99.0,.Active,37.0)
+    p.field(s,ENDPOINT,left+106.0,73.0,w-322.0,37.0,"Enter an endpoint URL")
+    p.button(.Submit,if s.working { "Sending…" } else { "Send" },right-174.0,73.0,93.0,.Default,37.0)
+    p.button(.Save,"Save",right-73.0,73.0,73.0,.Outline,37.0)
+    p.write("SOAPAction",left+9.0,119.0,93.0,34.0,t.muted_foreground,13.0,ui.FACE_MEDIUM)
+    p.field(s,ACTION,left+106.0,119.0,w-140.0,34.0,"Action URI without quotes")
+    p.tab(.RequestTab(0),"Body",left,166.0,62.0,s.request_tab == 0)
+    p.tab(.RequestTab(1),"Headers",left+66.0,166.0,80.0,s.request_tab == 1)
+    p.tab(.RequestTab(2),"Auth",left+150.0,166.0,63.0,s.request_tab == 2)
+    if s.request_tab == 0 { p.button(.Format,"Format XML",right-99.0,165.0,99.0) }
+    if s.request_tab == 1 { p.write("One Name: Value per line",right-185.0,166.0,185.0,28.0,t.muted_foreground,12.0) }
+    if s.request_tab < 2 {
+        let id = if s.request_tab == 0 { BODY } else { HEADERS }
+        p.field(s,id,x+8.0,202.0,w-16.0,split-204.0,if id == BODY { "SOAP envelope" } else { "X-Request-ID: 123" })
+    } else {
+        p.tab(.Auth(0),"None",left,215.0,71.0,s.auth == 0)
+        p.tab(.Auth(1),"Basic",left+76.0,215.0,71.0,s.auth == 1)
+        p.tab(.Auth(2),"Bearer token",left+152.0,215.0,115.0,s.auth == 2)
+        if s.auth == 1 { p.field(s,USERNAME,left,257.0,w-34.0,34.0,"Username") }
+        if s.auth != 0 { p.field(s,SECRET,left,if s.auth == 1 { 301.0 } else { 257.0 },w-34.0,34.0,if s.auth == 1 { "Password" } else { "Token" }) }
+        p.write("Auth values stay in memory. Use HTTPS for credentials.",left,342.0,w-34.0,23.0,t.muted_foreground)
+    }
+}
+
+pub fn Canvas.response(mut p: Canvas, s: Desk, x: f32, w: f32, y: f32) {
+    let t = p.t.clone()
+    p.rect(x,y,w,1.0,t.border)
+    p.rect(x,y+1.0,w,48.0,t.card)
+    p.rect(x,y+49.0,w,1.0,t.border)
+    p.write("Response",x+17.0,y,82.0,50.0,t.foreground,14.0,ui.FACE_SEMIBOLD)
+    if s.reply.status > 0 {
+        let ok = s.reply.status < 300
+        let status = if ok { "${s.reply.status} OK" } else { "${s.reply.status} Error" }
+        let color = if ok { bloodui.rgb(if s.light { 0x116A4C } else { 0x52DBAA }) } else { t.destructive }
+        p.rect(x+104.0,y+13.0,83.0,24.0,if ok { bloodui.rgb(if s.light { 0xD6F4E9 } else { 0x183630 }) } else { t.accent },5.0)
+        p.write(status,x+104.0,y+13.0,83.0,24.0,color,12.0,ui.FACE_SEMIBOLD,1)
+        if w > 760.0 {
+            p.write("${s.elapsed} ms     ${s.reply.body.len()} B",x+200.0,y,165.0,50.0,t.muted_foreground,12.0)
+        }
+    }
+    let right = x+w-14.0
+    p.tab(.ResponseTab(0),"Pretty",right-380.0,y+11.0,67.0,s.response_tab == 0)
+    p.tab(.ResponseTab(1),"Raw",right-310.0,y+11.0,51.0,s.response_tab == 1)
+    p.tab(.ResponseTab(2),"Headers",right-256.0,y+11.0,74.0,s.response_tab == 2)
+    p.button(.Copy,"Copy",right-178.0,y+9.0,54.0)
+    p.button(.Export,"Export",right-122.0,y+9.0,60.0)
+    p.button(.Expand,if s.expanded { "Split" } else { "Full" },right-60.0,y+9.0,60.0)
+    p.field(s,OUTPUT,x+8.0,y+52.0,w-16.0,p.h-y-84.0,if s.working { "Waiting for response…" } else { "Send a request to see the response" })
+}
+
+pub fn Canvas.panel(mut p: Canvas, s: Desk) {
+    let t = p.t.clone()
+    let w = std.num.min(p.w-64.0,720.0)
+    let x = (p.w-w)/2.0
+    let y: f32 = 114.0
+    let h = std.num.min(p.h-y-70.0,438.0)
+    p.rect(x-27.0,y-24.0,w+54.0,h+48.0,t.border,12.0)
+    p.rect(x-26.0,y-23.0,w+52.0,h+46.0,t.card,11.0)
+    let title = match s.page {
+        .Import => "Import WSDL"
+        .Save => "Save request"
+        .Export => "Export response"
+        .Remove => "Remove request?"
+        _ => "Working with Courier"
+    }
+    p.write(title,x,y,w,34.0,t.foreground,21.0,ui.FACE_BOLD)
+    let accept = "Done"
+    match s.page {
+        .Import => {
+            accept = "Import"
+            p.tab(.Source(0),"URL",x,y+56.0,66.0,s.source_tab == 0)
+            p.tab(.Source(1),"Files",x+71.0,y+56.0,66.0,s.source_tab == 1)
+            p.tab(.Source(2),"Paste XML",x+142.0,y+56.0,90.0,s.source_tab == 2)
+            let hint = match s.source_tab {
+                0 => "https://example.com/Service.svc?wsdl"
+                1 => "One WSDL or XSD file path per line"
+                _ => "Paste a self-contained WSDL 1.1 document"
+            }
+            p.field(s,SOURCE,x,y+107.0,w,if s.source_tab == 0 { 38.0 } else { h-220.0 },hint)
+            if s.source_tab == 0 {
+                p.write("For WCF services with linked schemas, try ?singleWsdl.",x,y+164.0,w,25.0,t.muted_foreground)
+                p.write("Offline example",x,y+225.0,w,22.0,t.foreground,13.0,ui.FACE_SEMIBOLD)
+                p.write("$DESKTOP_SAMPLES/CustomerService.svc?wsdl",x,y+253.0,w,22.0,t.primary,13.0,ui.FACE_MONO)
+            }
+        }
+        .Save => {
+            accept = "Save"
+            p.write("Request name",x,y+65.0,w,24.0,t.foreground)
+            p.field(s,LABEL,x,y+96.0,w,36.0,"Name")
+            p.write("Collection",x,y+152.0,w,24.0,t.foreground)
+            p.field(s,GROUP,x,y+183.0,w,36.0,"Collection")
+            p.write("Change either name to save a copy. URLs, XML and custom headers are saved locally.",x,y+245.0,w,28.0,t.muted_foreground)
+            p.write("Auth values and common credential headers are omitted.",x,y+272.0,w,28.0,t.muted_foreground)
+        }
+        .Export => {
+            accept = "Export"
+            p.write("Enter the full path of a new file to save the current response view.",x,y+64.0,w,25.0,t.muted_foreground)
+            p.field(s,FILE_PATH,x,y+109.0,w,38.0,"File path")
+        }
+        .Remove => {
+            accept = "Remove"
+            p.write("This will remove ${s.name} from ${s.group}.",x,y+65.0,w,28.0,t.foreground)
+        }
+        _ => {
+            p.write("Start with GetCustomer. Use ID 1043 for Jordan Lee or 0 for a SOAP fault.",x,y+62.0,w,25.0,t.foreground)
+            p.write("Ctrl / Cmd + Enter     Send request",x,y+121.0,w,24.0,t.muted_foreground,14.0,ui.FACE_MONO)
+            p.write("Ctrl / Cmd + S         Save request",x,y+150.0,w,24.0,t.muted_foreground,14.0,ui.FACE_MONO)
+            p.write("Ctrl / Cmd + N         New request",x,y+179.0,w,24.0,t.muted_foreground,14.0,ui.FACE_MONO)
+            p.write("Ctrl / Cmd + I         Import WSDL",x,y+208.0,w,24.0,t.muted_foreground,14.0,ui.FACE_MONO)
+            p.write("Alt + Shift + F        Format XML",x,y+237.0,w,24.0,t.muted_foreground,14.0,ui.FACE_MONO)
+            p.write("Courier 1.1   /   Native desktop client built with BloodUI",x,y+304.0,w,26.0,t.primary)
+        }
+    }
+    p.write(s.note,x,y+h-87.0,w,28.0,if s.error { t.destructive } else { t.muted_foreground })
+    if s.page != .Help { p.button(.Cancel,"Cancel",x+w-193.0,y+h-37.0,80.0,.Outline,36.0) }
+    p.button(.Accept,accept,x+w-104.0,y+h-37.0,104.0,if s.page == .Remove { .Destructive } else { .Default },36.0)
+}
+
+pub fn draw(s: Desk, w: f32, h: f32) -> Canvas {
+    let t = palette(s.light)
+    let p = Canvas { w,h,mx:s.pointer_x,my:s.pointer_y,t:t.clone() }
+    p.rect(0.0,0.0,w,h,t.background)
+    p.rect(0.0,0.0,w,55.0,t.card)
+    p.rect(0.0,55.0,w,1.0,t.border)
+    p.plane(18.0,14.0)
+    p.write("Courier",54.0,0.0,93.0,55.0,t.foreground,21.0,ui.FACE_BOLD)
+    p.rect(145.0,18.0,1.0,20.0,t.border)
+    p.write("WCF Client",160.0,0.0,92.0,55.0,t.muted_foreground,13.0,ui.FACE_MEDIUM)
+    if s.page != .Request { p.panel(s); return move p }
+    let side = if s.sidebar && w >= 875.0 { 251.0 } else { 0.0 }
+    let mark = if s.dirty { "   •" } else { "" }
+    p.write("${s.name}$mark",side+25.0+if side == 0.0 { 240.0 } else { 0.0 },0.0,w-636.0,55.0,t.foreground,14.0,ui.FACE_SEMIBOLD)
+    if s.selected != NONE && w > 930.0 { p.button(.Remove,"Remove",w-346.0,11.0,77.0) }
+    p.button(.Import,"Import WSDL",w-255.0,11.0,126.0,.Outline)
+    p.button(.Help,"Help",w-119.0,11.0,46.0)
+    p.button(.Theme,if s.light { "Dark" } else { "Light" },w-68.0,11.0,55.0)
+    if side > 0.0 { p.sidebar(s,side) }
+    let split = if s.expanded { 56.0 } else { std.num.max(372.0, h*0.55) }
+    if !s.expanded { p.request(s,side,w-side,split) }
+    p.response(s,side,w-side,split)
+    p.rect(0.0,h-30.0,w,30.0,t.card)
+    p.rect(0.0,h-30.0,w,1.0,t.border)
+    p.button(.ToggleSidebar,"Sidebar",8.0,h-28.0,70.0,.Ghost,26.0)
+    p.rect(90.0,h-18.0,7.0,7.0,if s.error { t.destructive } else { bloodui.rgb(0x43C6A0) },3.5)
+    let note = if s.note.is_empty() { "Local workspace" } else { s.note.clone() }
+    p.write(note,106.0,h-30.0,w-432.0,30.0,if s.error { t.destructive } else { t.muted_foreground },12.0)
+    if s.focus < s.fields.len() {
+        let (row,col) = s.fields[s.focus].cursor()
+        p.write("Ln ${row+1}, Col ${col+1}",w-310.0,h-30.0,121.0,30.0,t.muted_foreground,12.0)
+    }
+    p.button(.Timeout,"Timeout  ${s.timeout}s",w-194.0,h-28.0,104.0,.Ghost,26.0)
+    p.button(.Indent,"Spaces  ${s.indent}",w-90.0,h-28.0,81.0,.Ghost,26.0)
+    move p
+}

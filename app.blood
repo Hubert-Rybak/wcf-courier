@@ -1,0 +1,213 @@
+namespace courier
+
+priv fn Desk.change(mut s: Desk, value: str) {
+    let i = s.focus
+    if i >= s.fields.len() || s.working || i == OUTPUT { return }
+    if multiline(s,i) {
+        s.fields[i].replace(value.replace("\r\n","\n").replace("\r","\n").replace("\t","  "))
+    } else {
+        s.fields[i].replace(value.replace("\r","").replace("\n",""))
+    }
+    s.edited()
+}
+
+priv fn Desk.edited(mut s: Desk) {
+    if s.focus <= HEADERS { s.dirty = true }
+    if s.focus == FILTER { s.list_top = 0 }
+    s.discard = .Idle
+    s.info("")
+}
+
+priv fn Desk.reveal_focus(mut s: Desk, hits: Vec<Hit>) {
+    for h in hits {
+        if h.action == .Focus(s.focus) {
+            s.fields[s.focus].reveal(h.rows,h.cols)
+            return
+        }
+    }
+}
+
+priv fn Desk.key_down(mut s: Desk, k: bloodui.Keystroke, win: bloodui.NativeWindow) needs { std.sys.Fs, ui.WindowHost } {
+    let ctrl = k.modifiers.control || k.modifiers.platform
+    let shift = k.modifiers.shift
+    let key = k.key
+    let i = s.focus
+    if s.working { return }
+    if key == "escape" {
+        if s.page != .Request { s.act(.Cancel) } else { s.expanded = false; s.focus = NONE }
+        return
+    }
+    if s.page == .Request {
+        if ctrl && key == "enter" { s.act(.Submit); return }
+        if ctrl && key == "s" { s.act(.Save); return }
+        if ctrl && key == "n" { s.act(.New); return }
+        if ctrl && key == "i" { s.act(.Import); return }
+        if ctrl && key == "f" { s.sidebar = true; s.focus = FILTER; return }
+        if shift && k.modifiers.alt && key == "f" { s.act(.Format); return }
+    } else if key == "enter" && (ctrl || i != SOURCE || s.source_tab == 0) {
+        s.act(.Accept)
+        return
+    }
+    if key == "tab" {
+        s.focus = if s.page == .Save {
+            if i == LABEL { GROUP } else { LABEL }
+        } else if s.page != .Request { i }
+        else if i == ENDPOINT { ACTION }
+        else if i == ACTION { BODY }
+        else if i == USERNAME { SECRET }
+        else { ENDPOINT }
+        return
+    }
+    if i >= s.fields.len() { return }
+    if ctrl && (key == "c" || key == "x") {
+        if i == SECRET { return }
+        let text = s.fields[i].selected()
+        if !text.is_empty() && win.write_clipboard(text) && key == "x" { s.change("") }
+        return
+    }
+    if ctrl && key == "v" {
+        if win.read_clipboard() is .Some(text) { s.change(text) }
+        return
+    }
+    if key == "enter" {
+        if multiline(s,i) { s.change("\n") }
+        else if i == ENDPOINT || i == ACTION { s.act(.Submit) }
+        return
+    }
+    let changes = key == "delete" || key == "backspace" || (ctrl && (key == "z" || key == "y"))
+    if changes && i == OUTPUT { return }
+    if s.fields[i].key(key,shift,ctrl) {
+        if changes { s.edited() }
+        return
+    }
+    if !ctrl && k.key_char is .Some(ch) { s.change(ch) }
+}
+
+priv fn Desk.pointer(mut s: Desk, hit: Hit, extend: bool) {
+    let .Focus(i) = hit.action else { return }
+    s.focus = i
+    let doc = s.fields[i]
+    let row = std.num.max(0.0,(s.pointer_y-hit.y)/20.0).to_u64()
+    let col = std.num.max(0.0,0.5+(s.pointer_x-hit.x)/s.cell).to_u64()
+    let target = doc.top + std.num.min(row,hit.rows-1)
+    let offset = doc.left + col
+    s.fields[i].point(target,offset,extend)
+    s.fields[i].reveal(hit.rows,hit.cols)
+}
+
+priv fn Desk.mouse(mut s: Desk, event: bloodui.MouseEvent, hits: Vec<Hit>, win: bloodui.NativeWindow) needs { std.sys.Fs, ui.WindowHost } {
+    let scale = win.window.scale_factor()
+    let pos = match event {
+        .Down(e) => e.position
+        .Up(e) => e.position
+        .Move(e) => e.position
+        .Scroll(e) => e.position
+    }
+    s.pointer_x = pos.x.value/scale
+    s.pointer_y = pos.y.value/scale
+    if event is .Up(_) { s.dragging = false; return }
+    if s.dragging && event is .Move(_) {
+        for h in hits { if h.action == .Focus(s.focus) { s.pointer(h,true); return } }
+    }
+    let found: Option<Hit> = .None
+    for hit in hits { if inside(hit.r,s.pointer_x,s.pointer_y) { found = .Some(hit) } }
+    if event is .Scroll(scroll) {
+        let up = scroll.delta.y.value < 0.0
+        if found is .Some(h) && h.action is .Focus(i) && multiline(s,i) {
+            let count = s.fields[i].rows()
+            let top = s.fields[i].top
+            let limit = count - std.num.min(count,h.rows)
+            s.fields[i].top = if up { top-std.num.min(top,3) } else { std.num.min(limit,top+3) }
+        } else if s.pointer_x < 251.0 && s.sidebar {
+            let count = if s.recent { s.history.len() } else { s.calls.len() }
+            if up && s.list_top > 0 { s.list_top -= 1 }
+            if !up && s.list_top+1 < count { s.list_top += 1 }
+        }
+        return
+    }
+    let .Down(down) = event else { return }
+    if s.working { return }
+    let .Some(hit) = found else { s.focus = NONE; return }
+    if hit.action is .Focus(_) {
+        s.pointer(hit,down.modifiers.shift)
+        s.dragging = true
+    } else if hit.action == .Copy {
+        let ok = win.write_clipboard(s.fields[OUTPUT].text)
+        if ok { s.info("Response copied") } else { s.info("Clipboard unavailable.", true) }
+    } else { s.act(hit.action) }
+}
+
+priv fn paint(s: Desk, win: bloodui.NativeWindow) -> Vec<Hit> needs { ui.WindowHost } {
+    let size = win.window.viewport_size()
+    let scale = win.window.scale_factor()
+    let p = draw(s,std.num.max(600.0,size.width.value/scale),std.num.max(540.0,size.height.value/scale))
+    let _ = win.present(p.frame)
+    let Canvas { hits, .. } = move p
+    move hits
+}
+
+pub fn run_desktop() -> u8 needs { ui.WindowHost, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Threads, std.sys.Stdio } {
+    let options = bloodui.WindowOptions {
+        title: "Courier"
+        bounds: .Windowed { bounds: bloodui.Bounds.new(bloodui.point(bloodui.px(0.0), bloodui.px(0.0)), bloodui.size(bloodui.px(1260.0), bloodui.px(810.0))) }
+    }
+    let win = bloodui.NativeWindow.open(bloodui.WindowId { value: 1 }, options) ?? {
+        std.sys.Stdio.eprintln("Could not open a native window. Check your desktop and graphics driver.")
+        return 2
+    }
+    let path = library_path()
+    let s = Desk.new(path.clone(), load_library(path))
+    let _ = win.sync_scale_factor()
+    let scale = win.window.scale_factor()
+    let cell = win.measure_text("0000000000",bloodui.px(14.0*scale),bloodui.Font {}).value/(scale*10.0)
+    if cell > 4.0 && cell < 18.0 { s.cell = cell }
+    // Never call a user-supplied endpoint during startup.
+    if s.fields[ENDPOINT].text == "$DESKTOP_SAMPLES/CustomerService.svc" && s.name == "GetCustomer" {
+        let sample_call = s.snapshot()
+        s.reply = send(Invocation { endpoint: sample_call.endpoint.clone(), action: sample_call.action.clone(),
+            version: sample_call.version.clone(), body: sample_call.body.clone(), headers: [], timeout: 30 })
+        s.response()
+    }
+    let hits = paint(s,win)
+    let thread: Option<std.sys.Thread<Finished>> = .None
+    let done = false
+    while !done {
+        let events = win.poll_events(if s.working { 35 } else { 1000 })
+        let redraw = !events.is_empty()
+        for event in events {
+            match event {
+                .Close => done = true
+                .KeyDown(e) => { s.key_down(e.keystroke,win); s.reveal_focus(hits) }
+                .Mouse(e) => s.mouse(e,hits,win)
+                .Ime(.Commit(text)) => { s.change(text); s.reveal_focus(hits) }
+                .Focus(false) => s.dragging = false
+                _ => {}
+            }
+        }
+        if !s.working && s.queued.is_some() {
+            let pending = std.mem.replace(mut s.queued,.None)
+            if move pending is .Some(job) {
+                s.started = std.perf.now_ns()
+                let prior = std.mem.replace(mut thread,start_job(move job))
+                if move prior is .Some(old) { let _ = old.join() }
+                s.working = thread.is_some()
+                if !s.working { s.info("Could not start the request worker.",true) }
+            }
+        }
+        if thread is .Some(task) && task.is_finished() {
+            let completed = std.mem.replace(mut thread,.None)
+            if move completed is .Some(worker) {
+                s.finish(worker.join())
+                redraw = true
+            }
+        }
+        if redraw && !done { hits = paint(s,win) }
+    }
+    if move thread is .Some(worker) { let _ = worker.join() }
+    loop {
+        match move win.close() {
+            .Ok(_) => return 0
+            .Err(other) => win = move other
+        }
+    }
+}

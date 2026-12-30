@@ -1,0 +1,10 @@
+#!/bin/sh
+# Blood probes the linker using the same wrapper it uses for C compilation.
+set -eu
+prefix=$(cd "$(dirname "$0")/.." && pwd)
+# Native test binaries run in a temporary directory with LD_LIBRARY_PATH cleared.
+if [ "${0##*/}" = test-clang ]; then
+    set -- "-Wl,-rpath,$prefix/lib" "$@"
+fi
+exec clang-19 -Wno-unused-command-line-argument -DUI_LINUX_HAS_WGPU=1 \
+    -I"$prefix/include" -L"$prefix/lib" '-Wl,-rpath,$ORIGIN' "$@"

@@ -51,10 +51,19 @@ priv fn quoted(value: str) -> str {
     "\"$escaped\""
 }
 
+// curl and Courier own message framing and connection management.
+priv fn valid_request_header(name: str, value: str) -> bool {
+    if !http.is_valid_header(name, value) { return false }
+    match std.text.ascii_lower_str(name) {
+        "host" | "content-length" | "transfer-encoding" | "connection" => false
+        _ => true
+    }
+}
+
 priv fn config(url: str, headers: Vec<Header>, data: Option<str>) -> str fails { std.Malformed } {
     let result = "url = ${quoted(url)}\n"
     for h in headers {
-        if h.name.starts_with("@") || !http.is_valid_request_header(h.name, h.value) {
+        if h.name.starts_with("@") || !valid_request_header(h.name, h.value) {
             fail std.Malformed { at: 0 }
         }
         let line = "${h.name}: ${h.value}"

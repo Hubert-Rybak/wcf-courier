@@ -1,0 +1,360 @@
+namespace courier
+
+pub const ENDPOINT: u64 = 0
+pub const ACTION: u64 = 1
+pub const BODY: u64 = 2
+pub const HEADERS: u64 = 3
+pub const USERNAME: u64 = 4
+pub const SECRET: u64 = 5
+pub const OUTPUT: u64 = 6
+pub const FILTER: u64 = 7
+pub const SOURCE: u64 = 8
+pub const LABEL: u64 = 9
+pub const GROUP: u64 = 10
+pub const FILE_PATH: u64 = 11
+pub const NONE: u64 = std.u64.MAX
+
+@derive(Copy, Eq)
+pub enum Page { Request, Import, Save, Export, Remove, Help }
+@derive(Copy, Eq)
+pub enum Action {
+    Idle, Focus(u64), Choose(u64), Collection, Recent, Clear, New, Save, Import, Remove,
+    Version, Submit, Format, RequestTab(u64), ResponseTab(u64), Auth(u64), Source(u64),
+    Cancel, Accept, Copy, Export, Help, Theme, Indent, Timeout, Expand, ToggleSidebar
+}
+
+pub struct Entry {
+    call: SavedCall
+    result: Reply
+    elapsed: u64
+}
+
+pub enum Work { Call(Invocation), Contract(Import) }
+pub enum Finished { Sent(Reply), Imported(Discovery) }
+
+pub fn start_job(move job: Work) -> Option<std.sys.Thread<Finished>> needs { std.sys.Process, std.sys.Clock, std.sys.Threads } {
+    match move std.sys.Thread.spawn(move job, { move args =>
+        match move args {
+            .Call(call) => Finished.Sent(send(call))
+            .Contract(spec) => Finished.Imported(metadata(spec))
+        }
+    }) {
+        .Ok(handle) => .Some(move handle)
+        .Err(_) => .None
+    }
+}
+
+pub struct Desk {
+    path: str
+    calls: Vec<SavedCall>
+    fields: Vec<Editor>
+    history: Vec<Entry> = []
+    selected: u64 = NONE
+    focus: u64 = BODY
+    name: str = "Untitled"
+    group: str = "My requests"
+    version: str = "1.1"
+    auth: u64 = 0
+    request_tab: u64 = 0
+    response_tab: u64 = 0
+    source_tab: u64 = 0
+    page: Page = .Request
+    reply: Reply = Reply {}
+    elapsed: u64 = 0
+    note: str = ""
+    error: bool = false
+    recent: bool = false
+    list_top: u64 = 0
+    light: bool = false
+    sidebar: bool = true
+    expanded: bool = false
+    indent: u64 = 2
+    timeout: u64 = 30
+    dirty: bool = false
+    discard: Action = .Idle
+    working: bool = false
+    started: u64 = 0
+    queued: Option<Work> = .None
+    pointer_x: f32 = -1.0
+    pointer_y: f32 = -1.0
+    dragging: bool = false
+    cell: f32 = 8.0
+}
+
+pub fn Desk.new(move path: str, move calls: Vec<SavedCall>) -> Desk {
+    let fields: Vec<Editor> = []
+    for _i in 0..12u64 { fields.push(Editor.new("")) }
+    let s = Desk { path, calls, fields: move fields }
+    if !s.calls.is_empty() {
+        let first = s.calls[0].clone()
+        s.load(move first, 0)
+    } else { s.fresh() }
+    s
+}
+
+pub fn Desk.info(mut s: Desk, move note: str, error: bool = false) {
+    s.note = move note
+    s.error = error
+}
+
+pub fn Desk.set(mut s: Desk, id: u64, move text: str) {
+    s.fields[id] = Editor.new(move text)
+}
+
+pub fn Desk.load(mut s: Desk, move call: SavedCall, index: u64) {
+    s.selected = index
+    s.name = call.name.clone()
+    s.group = call.group.clone()
+    s.version = call.version.clone()
+    s.set(ENDPOINT, call.endpoint.clone())
+    s.set(ACTION, call.action.clone())
+    s.set(BODY, call.body.clone())
+    for i in HEADERS..FILTER { s.set(i, "") }
+    s.set(HEADERS, call.headers.clone())
+    s.request_tab = 0
+    s.response_tab = 0
+    s.auth = 0
+    s.reply = Reply {}
+    s.focus = BODY
+    s.expanded = false
+    s.elapsed = 0
+    s.dirty = false
+    s.discard = .Idle
+    s.info("")
+}
+
+pub fn Desk.fresh(mut s: Desk) {
+    s.load(SavedCall {
+        name: "Untitled", group: "My requests", endpoint: "", action: "", version: "1.1"
+        body: demo_envelope("1.1", "<Operation xmlns=\"http://tempuri.org/\">\n  <value/>\n</Operation>", true)
+    }, NONE)
+    s.focus = ENDPOINT
+}
+
+pub fn Desk.snapshot(s: Desk) -> SavedCall {
+    SavedCall {
+        name: s.name.clone(), group: s.group.clone(), version: s.version.clone()
+        endpoint: s.fields[ENDPOINT].text.trim(), action: s.fields[ACTION].text.trim()
+        body: s.fields[BODY].text.clone(), headers: s.fields[HEADERS].text.clone()
+    }
+}
+
+pub fn Desk.response(mut s: Desk) {
+    let text = if !s.reply.error.is_empty() { s.reply.error.clone() }
+    else if s.response_tab == 2 {
+        let out = "HTTP ${s.reply.status} ${s.reply.reason}"
+        for h in s.reply.headers { out.push("\n${h.name}: ${h.value}") }
+        move out
+    } else if s.response_tab == 0 && s.reply.body.trim().starts_with("<") {
+        pretty_xml(s.reply.body, s.indent) ?? s.reply.body.clone()
+    } else { s.reply.body.clone() }
+    s.set(OUTPUT, move text)
+}
+
+pub fn Desk.start_send(mut s: Desk) {
+    let call = s.snapshot()
+    if call.endpoint.is_empty() { s.info("Enter an endpoint URL.", true); s.focus = ENDPOINT; return }
+    if call.body.trim().is_empty() { s.info("Enter a SOAP envelope.", true); return }
+    let headers = request_headers(call.headers, s.auth, s.fields[USERNAME].text, s.fields[SECRET].text) catch {
+        std.Malformed { at } => {
+            s.info("Check authentication and custom headers near byte $at.", true)
+            return
+        }
+    }
+    s.queued = .Some(.Call(Invocation {
+        endpoint: call.endpoint.clone(), action: call.action.clone(), body: call.body.clone()
+        version: call.version.clone(), headers: move headers, timeout: s.timeout
+    }))
+    s.reply = Reply {}
+    s.set(OUTPUT, "")
+    s.response_tab = 0
+    s.info("Sending request…")
+}
+
+pub fn Desk.start_import(mut s: Desk) needs { std.sys.Fs } {
+    let value = s.fields[SOURCE].text.trim()
+    if value.is_empty() { s.info("Enter a WSDL URL, file path or XML document.", true); return }
+    let spec = Import { url: "", documents: [] }
+    if s.source_tab == 0 {
+        spec.url = value.clone()
+    } else if s.source_tab == 1 {
+        let total: u64 = 0
+        for line in value.lines() {
+            let path = line.trim()
+            if path.is_empty() { continue }
+            let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 16_777_216 - total) ?? {
+                s.info("Cannot read $path", true)
+                return
+            }
+            total += bytes.len()
+            let doc = std.text.from_utf8_slice(bytes) ?? { s.info("Expected UTF-8 XML.", true); return }
+            spec.documents.push(move doc)
+        }
+    } else { spec.documents.push(value.clone()) }
+    s.queued = .Some(.Contract(move spec))
+    s.info("Importing service contract…")
+}
+
+pub fn Desk.finish(mut s: Desk, move result: Finished) needs { std.sys.Fs } {
+    s.elapsed = (std.perf.now_ns() - s.started) / 1_000_000
+    s.working = false
+    match move result {
+        .Sent(reply) => {
+            s.reply = move reply
+            s.response()
+            if s.reply.error.is_empty() { s.info("") } else { s.info("Request failed", true) }
+            let entry = Entry { call: sanitized(s.snapshot()), result: s.reply.clone(), elapsed: s.elapsed }
+            let next: Vec<Entry> = [move entry]
+            let size = s.reply.body.len()
+            for item in s.history {
+                size += item.result.body.len() + item.call.body.len()
+                if size > 12_000_000 || next.len() >= 50 { break }
+                next.push(item.clone())
+            }
+            s.history = move next
+        }
+        .Imported(service) => {
+            if !service.error.is_empty() { s.info(service.error.clone(), true); return }
+            if service.operations.is_empty() { s.info("No SOAP operations found.", true); return }
+            let imported: Vec<SavedCall> = []
+            for op in service.operations {
+                imported.push(SavedCall {
+                    name: op.name.clone(), group: service.name.clone(), version: op.version.clone()
+                    endpoint: service.endpoint.clone(), body: op.body.clone(), action: op.action.clone()
+                })
+            }
+            for item in s.calls { imported.push(item.clone()) }
+            s.calls = move imported
+            s.page = .Request
+            s.recent = false
+            s.list_top = 0
+            s.set(FILTER, "")
+            s.set(SOURCE, "")
+            let first = s.calls[0].clone()
+            s.load(move first, 0)
+            s.persist("Imported ${service.operations.len()} operations. Review values before sending.")
+        }
+    }
+}
+
+pub fn Desk.persist(mut s: Desk, move note: str) needs { std.sys.Fs } {
+    if save_library(s.path, s.calls) { s.info(move note) }
+    else { s.info("Could not write the library. Changes are in memory only.", true) }
+}
+
+pub fn Desk.accept(mut s: Desk) needs { std.sys.Fs } {
+    match s.page {
+        .Import => { s.start_import(); return }
+        .Save => {
+            let name = s.fields[LABEL].text.trim()
+            let group = s.fields[GROUP].text.trim()
+            if name.is_empty() || group.is_empty() { s.info("Enter a request and collection name.", true); return }
+            let call = sanitized(s.snapshot())
+            call.name = name.clone()
+            call.group = group.clone()
+            if s.selected < s.calls.len() && s.calls[s.selected].name == name && s.calls[s.selected].group == group {
+                s.calls[s.selected] = move call
+            } else {
+                s.selected = s.calls.len()
+                s.calls.push(move call)
+            }
+            s.name = move name
+            s.group = move group
+            s.dirty = false
+            s.recent = false
+            s.persist("Request saved")
+        }
+        .Remove => {
+            let kept: Vec<SavedCall> = []
+            for i in 0..s.calls.len() { if i != s.selected { kept.push(s.calls[i].clone()) } }
+            s.calls = move kept
+            s.fresh()
+            s.list_top = 0
+            s.persist("Request removed")
+        }
+        .Export => {
+            let path = s.fields[FILE_PATH].text.trim()
+            if path.is_empty() || (std.sys.Fs.exists(path) ?? true) { s.info("Choose a new file path.", true); return }
+            if (try std.sys.write_text(path, s.fields[OUTPUT].text)).is_err() { s.info("Could not write the file.", true); return }
+            s.info("Response saved")
+        }
+        _ => {}
+    }
+    s.page = .Request
+    s.focus = BODY
+}
+
+pub fn Desk.act(mut s: Desk, a: Action) needs { std.sys.Fs } {
+    if s.working { return }
+    if s.dirty && (a is .Choose(_) || a == .New || a == .Import) && s.discard != a {
+        s.discard = a
+        s.info("Unsaved request. Repeat to discard, or choose Save.", true)
+        return
+    }
+    s.discard = .Idle
+    s.info("")
+    match a {
+        .Choose(i) => {
+            if s.recent && i < s.history.len() {
+                let item = s.history[i].clone()
+                s.load(item.call.clone(), NONE)
+                s.reply = item.result.clone()
+                s.elapsed = item.elapsed
+                s.response()
+            } else if !s.recent && i < s.calls.len() {
+                let call = s.calls[i].clone()
+                s.load(move call, i)
+            }
+        }
+        .Focus(id) => s.focus = id
+        .Collection | .Recent => { s.recent = a == .Recent; s.list_top = 0 }
+        .Clear => { s.history.clear(); s.list_top = 0 }
+        .New => s.fresh()
+        .Save => {
+            s.page = .Save
+            s.focus = LABEL
+            let name = s.name.clone()
+            let group = s.group.clone()
+            s.set(LABEL, move name)
+            s.set(GROUP, move group)
+        }
+        .Remove => if s.selected < s.calls.len() { s.page = .Remove; s.focus = NONE }
+        .Import => { s.page = .Import; s.focus = SOURCE; s.source_tab = 0; s.set(SOURCE, "") }
+        .Source(i) => {
+            if s.source_tab != i { s.set(SOURCE, "") }
+            s.source_tab = i
+            s.focus = SOURCE
+        }
+        .Version => {
+            let old = "http://schemas.xmlsoap.org/soap/envelope/"
+            let modern = "http://www.w3.org/2003/05/soap-envelope"
+            let forward = s.version == "1.1"
+            s.version = if forward { "1.2" } else { "1.1" }
+            let xml = if forward { s.fields[BODY].text.replace(old, modern) } else { s.fields[BODY].text.replace(modern, old) }
+            s.set(BODY, move xml)
+            s.dirty = true
+        }
+        .Submit => s.start_send()
+        .Format => {
+            let text = pretty_xml(s.fields[BODY].text, s.indent) catch {
+                std.Malformed { at } => { s.info("Cannot format XML near byte $at.", true); return }
+            }
+            s.set(BODY, move text)
+            s.focus = BODY
+            s.dirty = true
+        }
+        .RequestTab(i) => { s.request_tab = i; s.focus = if i == 0 { BODY } else if i == 1 { HEADERS } else { NONE } }
+        .ResponseTab(i) => { s.response_tab = i; s.response(); s.focus = OUTPUT }
+        .Auth(i) => { s.auth = i; s.set(SECRET, ""); s.focus = if i == 1 { USERNAME } else if i == 2 { SECRET } else { NONE } }
+        .Export => { s.page = .Export; s.set(FILE_PATH, ""); s.focus = FILE_PATH }
+        .Help => { s.page = .Help; s.focus = NONE }
+        .Cancel => { s.page = .Request; s.focus = BODY }
+        .Accept => s.accept()
+        .Theme => s.light = !s.light
+        .Expand => { s.expanded = !s.expanded; s.focus = OUTPUT }
+        .ToggleSidebar => s.sidebar = !s.sidebar
+        .Indent => s.indent = if s.indent == 2 { 4 } else { 2 }
+        .Timeout => s.timeout = match s.timeout { 30 => 60, 60 => 120, 120 => 10, _ => 30 }
+        _ => {}
+    }
+}

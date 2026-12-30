@@ -8,6 +8,5 @@
 *.obj
 /courier
 
-/node_modules/
-/public/
 /dist/
+/libwgpu_native.so
